@@ -14,6 +14,40 @@ Batch video transcoder that converts your media library to AV1 using ffmpeg. Sup
 - **Safe** — originals moved to `.originals/`, fully revertable
 - **Resume-aware** — re-run `encode` on the same scan after an interruption; files whose original is already in `.originals/` are skipped
 
+## The app
+
+HandBroken has a local web UI. Run it from source with `python app.py` (or `make app`), or download the
+portable build. It's a single executable for Windows or Linux with no Python needed. Your browser opens at
+`http://127.0.0.1:8080`.
+
+- **Library**: browse folders, scan them, and see which files will be encoded and why. Name clashes and already-encoded files are flagged.
+- **Compare**: click anywhere on the timeline and a few seconds get encoded with the current settings (~1–2 s on a GPU). Compare source and AV1 with a wipe divider, side by side, or as lossless still frames at 2×/4× zoom. Change the quality, encoder or crop and the clip re-encodes. **Estimate** encodes 6 samples across the file and shows the expected output size against the source, with a warning when it could end up larger. Add the file to the queue with those settings, or make them the default.
+- **Queue**: live progress (%, fps, time left). It can be paused, cancelled, reordered and retried. The queue is saved to disk, so closing the app loses nothing.
+- **Review**: compare original and encoded sizes per folder, then delete the originals or restore them.
+- **Settings**: encoder (with availability check), default quality per encoder, and 10-bit handling on AMD.
+
+```bash
+python app.py                    # UI on this PC only
+python app.py --host 0.0.0.0     # reachable from your LAN; prints a link with an access token
+python app.py --port 9000 --no-browser
+```
+
+The UI only listens on 127.0.0.1 unless you pass `--host`. On a LAN address it requires the printed access token.
+
+### Portable build
+
+```bash
+pip install pyinstaller
+python build.py --zip            # → dist/handbroken.exe (Windows) or dist/handbroken (Linux) + a zip
+```
+
+PyInstaller can't cross-compile, so build on each OS, or push a `v*` tag and let
+`.github/workflows/build.yml` build both. ffmpeg isn't bundled: the app uses `ffmpeg`/`ffprobe` from a `bin/`
+folder next to the executable if present, otherwise from PATH. Settings, scans, logs and the preview cache
+live next to the executable, so the whole folder is portable.
+
+The same executable also runs the CLI: `handbroken scan <folder>`, `handbroken encode --scan results/x.json`, and so on.
+
 ## Requirements
 
 | Dependency | Notes |
@@ -23,6 +57,13 @@ Batch video transcoder that converts your media library to AV1 using ffmpeg. Sup
 | **AMD encoder** | Adrenalin drivers 23.x+ · any RDNA GPU |
 | **NVIDIA encoder** | Drivers 522+ · RTX 3000+ (Ada Lovelace for AV1) |
 | **CPU encoder** | ffmpeg full build with `libsvtav1` (no extra drivers needed) |
+| **Linux GPU (VAAPI)** | *Experimental.* Mesa 23.1+ (AMD RDNA3) or intel-media-driver (Arc), `/dev/dri/renderD128`. Calibrate quality with Compare. |
+
+### Known AMD AV1 (RDNA3) issues
+
+- **10-bit/HDR doesn't work with QVBR.** `av1_amf` fails to start whenever preanalysis is on, which QVBR and the `high_quality` usage both need. By default, 10-bit sources go to the CPU encoder instead (Settings → *10-bit and HDR sources on AMD*).
+- **Random init failures.** About 1 in 10 `av1_amf` sessions crashes or hangs at startup on current drivers. HandBroken detects this (the encoded timestamp stops moving) and retries automatically. A wedged process is abandoned if it ignores kill.
+- **1080p encodes come out 1920×1082.** This is a hardware alignment quirk. The Compare view crops it for display.
 
 ## Quick start
 
@@ -51,7 +92,7 @@ Edit `config.json` before running:
 
 ```json
 {
-  "encoder":      "amd",     // "amd" | "nvidia" | "cpu"
+  "encoder":      "amd",     // "amd" | "nvidia" | "cpu" | "vaapi" (Linux)
   "ffmpeg_path":  "ffmpeg",  // full path if not in PATH
   "ffprobe_path": "ffprobe"
 }
@@ -194,6 +235,15 @@ encode   Transcoder        ffmpeg settings → encode → safe file replacement
 | `encoders.py` | Encoder profiles (AMD / NVIDIA / CPU) and ffmpeg flag builder |
 | `config.py` | Config loader |
 | `config.json` | User config — encoder choice and paths |
+| `app.py` | Entry point: web UI by default, or the CLI when given a command |
+| `server.py` | Local HTTP server and JSON API (standard library only) |
+| `web/` | The UI: `index.html`, `app.js`, `style.css` (no build step, works offline) |
+| `preview_engine.py` | Compare view: thumbnails, clip encodes, display proxies, stills, size estimate |
+| `jobs.py` | Persistent encode queue and background scans |
+| `library.py` | Scan files, `.originals` clean/revert (shared by CLI and UI) |
+| `ffrun.py` | ffmpeg runner: progress parsing, cancel, hang detection, retries |
+| `paths.py` | Portable paths (source or packaged executable), bundled `bin/` tools |
+| `build.py`, `handbroken.spec` | PyInstaller packaging |
 | `run.py` | CLI entry point |
 | `check_env.py` | Dependency and encoder availability checker |
 | `one_off.py` | Utility scripts (e.g. strip `_ORIG_` prefix from legacy files) |

@@ -1,10 +1,14 @@
 PYTHON ?= python
 FOLDER ?= .
 
-.PHONY: help check preview scan encode run clean revert
+.PHONY: help app build check preview scan encode run clean revert
 
 help:
 	@echo "HandBroken -- batch AV1 transcoder"
+	@echo ""
+	@echo "App"
+	@echo "  make app                     Start the web UI (opens your browser)"
+	@echo "  make build                   Build the portable executable into dist/ (needs pyinstaller)"
 	@echo ""
 	@echo "Setup"
 	@echo "  make check                   Verify ffmpeg, ffprobe, and encoder are ready"
@@ -27,6 +31,12 @@ help:
 	@echo "  make scan   FOLDER=\"K:/Media/TV Series/Ozark/Season 1\""
 	@echo "  make encode"
 	@echo "  make run    FOLDER=\"K:/Media/TV Series/Ozark\" KEEP_LARGER=1"
+
+app:
+	$(PYTHON) app.py
+
+build:
+	$(PYTHON) build.py --zip
 
 check:
 	$(PYTHON) check_env.py

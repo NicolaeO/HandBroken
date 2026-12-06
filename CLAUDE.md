@@ -30,6 +30,27 @@ python run.py run "K:/Media/TV Series" --dry-run
 
 Logs go to `{action}_{folder}_{YYYY-MM-DD_HH-MM-SS}.log` and stdout simultaneously.
 
+## Web UI / portable app
+
+`python app.py` starts the local UI (stdlib `http.server`, vanilla JS in `web/`, no build step). `app.py <cli-command>` falls through to `run.py`. PyInstaller packaging: `build.py` + `handbroken.spec` (must build on each OS; CI in `.github/workflows/build.yml`).
+
+```
+app.py            entry: UI server or CLI dispatch
+server.py         JSON API + static/media files (Range support); localhost-only by default,
+                  Host-header check, POST needs X-HandBroken: 1, token when bound to LAN
+preview_engine.py Compare view: probe (cached), thumbnails, clip encode → near-lossless H.264
+                  display proxies for BOTH sides (browsers can't play MKV/HEVC/10-bit), PNG stills,
+                  multi-sample size estimate
+jobs.py           EncodeQueue (persisted to state/queue.json, worker thread) + ScanTask
+library.py        scan JSON listing/naming, .originals report/clean/revert (non-interactive)
+ffrun.py          ffmpeg runner: -progress parsing, cancel, stall detection on frozen out_time,
+                  run_retry() for av1_amf init crashes/hangs (retries write to <stem>_rN files)
+paths.py          APP_DIR (next to exe / source) for config, results, logs, cache, state, bin/
+```
+
+Testing the server locally needs the Bash sandbox disabled (socket bind), and avoid ports in Windows'
+excluded ranges (`netsh interface ipv4 show excludedportrange protocol=tcp`, e.g. 8702–8801 here).
+
 ## Architecture
 
 ```
@@ -37,7 +58,7 @@ scanner.py    VideoScanner      ffprobe each file → metadata + crop detection 
 optimizer.py  SettingsOptimizer per-file metadata dict → ffmpeg settings dict
 transcoder.py Transcoder        ffmpeg settings dict → runs encode → safe file replacement
 encoders.py   PROFILES + build_video_flags()  encoder-specific ffmpeg flags
-config.py     load()            merges config.json defaults
+config.py     load()/save()     merges config.json defaults; resolves tool paths (bin/ → PATH)
 preview.py    run_preview()     encodes short clips at every quality level for visual comparison
 run.py                          CLI entry point (scan / encode / run / preview / clean / revert)
 ```
@@ -59,7 +80,9 @@ run.py                          CLI entry point (scan / encode / run / preview /
 
 ### optimizer.py — SettingsOptimizer
 
-- Reads encoder from `config.json` via `config.load()`; selects `enc.PROFILES[encoder]`
+- Reads encoder from `config.json` via `config.load()`; `enc.get_profile()` applies per-encoder quality overrides from config
+- 10-bit/HDR + AMD → CPU encoder when `amd_10bit == "cpu"` (av1_amf can't do 10-bit with QVBR/preanalysis)
+- `get_settings(record, overrides)` — UI per-file overrides: `encoder`, `quality`, `crop: false`
 - Uses `quality_transparent` for normal sources (H.264, MPEG-2, etc.) and `quality_efficient` for HEVC/AV1 re-encodes
 - `color_range` only set when source explicitly declares it or HDR — avoids full→limited range crush
 - maxrate capped at source video bitrate to prevent output growing larger than source
@@ -85,12 +108,15 @@ Key encoder notes:
 - **AMD `av1_amf` QVBR**: scale is INVERTED vs CRF — **higher = better quality** (e.g., QVBR 40 transparent, QVBR 33 efficient)
 - **NVIDIA `av1_nvenc` CQ**: lower = better (CQ 26 transparent, CQ 33 efficient)
 - **CPU `libsvtav1` CRF**: lower = better (CRF 30 transparent, CRF 38 efficient)
+- **Linux `av1_vaapi` CQP**: lower = better, 0–255 (experimental defaults 110/140, untested); needs `input_flags()` (`-vaapi_device`) and `filter_suffix()` (`format=nv12|p010,hwupload`)
+- `av1_nvenc` 10-bit: `-pix_fmt p010le` (there is no `main10` profile for AV1)
 
 ## Configuration
 
 `config.json` — encoder choice and ffmpeg paths:
 ```json
-{"encoder": "amd", "ffmpeg_path": "ffmpeg", "ffprobe_path": "ffprobe"}
+{"encoder": "amd", "ffmpeg_path": "ffmpeg", "ffprobe_path": "ffprobe",
+ "amd_10bit": "cpu", "quality": {"amd": {"transparent": 40, "efficient": 33}}, "keep_larger": false}
 ```
 
 Quality defaults and preview ranges live in `encoders.py` → `PROFILES`.

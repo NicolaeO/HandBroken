@@ -1,0 +1,25 @@
+name: Build portable app
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        os: [windows-latest, ubuntu-22.04]   # 22.04 → binary runs on older glibc distros too
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install pyinstaller
+      - run: python -m py_compile app.py run.py server.py
+      - run: python build.py --zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: handbroken-${{ runner.os }}
+          path: dist/*.zip

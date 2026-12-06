@@ -12,6 +12,8 @@ import subprocess
 from collections import Counter
 from pathlib import Path
 
+import ffrun
+
 logger = logging.getLogger(__name__)
 
 FFPROBE = "ffprobe"
@@ -126,7 +128,8 @@ class VideoScanner:
 
     # ── public ──────────────────────────────────────────────────────────────
 
-    def scan_folder(self, folder: str | Path) -> list[dict]:
+    def scan_folder(self, folder: str | Path, on_file=None) -> list[dict]:
+        """on_file(i, total, path) is called before each file is probed (for progress UIs)."""
         folder = Path(folder)
         if not folder.exists():
             raise FileNotFoundError(f"Folder not found: {folder}")
@@ -144,6 +147,8 @@ class VideoScanner:
 
         for i, path in enumerate(video_files, 1):
             logger.info(f"  [{i}/{len(video_files)}] {path.name}")
+            if on_file:
+                on_file(i, len(video_files), path)
             info = self.scan_file(path)
             if info:
                 self.results.append(info)
@@ -243,7 +248,7 @@ class VideoScanner:
             "-f", "null", "-",
         ]
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=60)
+            r = ffrun.run_simple(cmd, timeout=180)
             # cropdetect writes to stderr; extract all crop=W:H:X:Y values
             crops = re.findall(r"crop=(\d+:\d+:\d+:\d+)", r.stderr)
             if not crops:
@@ -294,7 +299,7 @@ class VideoScanner:
             str(path),
         ]
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=60)
+            r = ffrun.run_simple(cmd, timeout=60)
             if r.returncode != 0:
                 logger.error(f"    ffprobe error: {r.stderr.strip()}")
                 return None

@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HandBroken</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='8' height='16' fill='%238fb3d9'/%3E%3Crect x='8' width='8' height='16' fill='%23f0c43c'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="shell">
+  <nav class="rail" aria-label="Main">
+    <div class="brand" aria-label="HandBroken">
+      <span class="brand-mark" aria-hidden="true"><i></i><i></i></span>
+      <span>HandBroken</span>
+    </div>
+    <a href="#library" data-nav="library">Library</a>
+    <a href="#compare" data-nav="compare">Compare</a>
+    <a href="#queue" data-nav="queue">Queue <span class="nav-count" id="nav-queue-count"></span></a>
+    <a href="#review" data-nav="review">Review</a>
+    <a href="#settings" data-nav="settings">Settings</a>
+    <a href="#log" data-nav="log">Log</a>
+
+    <div class="rail-meter" id="rail-meter" hidden>
+      <div class="rail-meter-text" id="rail-meter-text"></div>
+      <div class="bar"><span id="rail-meter-bar"></span></div>
+    </div>
+  </nav>
+
+  <main id="main">
+    <!-- LIBRARY ─────────────────────────────────────────────── -->
+    <section class="view" data-view="library">
+      <div class="lib">
+        <div class="browser panel">
+          <div class="panel-head">
+            <h2>Folders</h2>
+          </div>
+          <form class="path-form" id="path-form">
+            <input id="path-input" type="text" spellcheck="false" placeholder="Type or paste a folder path" aria-label="Folder path">
+            <button type="submit" class="btn">Open</button>
+          </form>
+          <div class="crumbs" id="crumbs"></div>
+          <ul class="fs-list" id="fs-list"></ul>
+          <div class="browser-foot">
+            <button class="btn btn-primary" id="scan-btn" disabled>Scan this folder</button>
+            <div class="scan-status" id="scan-status"></div>
+          </div>
+        </div>
+
+        <div class="results panel">
+          <div class="panel-head">
+            <h2>Scan results</h2>
+            <select id="scan-select" aria-label="Scan results file"></select>
+          </div>
+          <div class="scan-root muted small" id="scan-root"></div>
+          <div class="summary" id="scan-summary"></div>
+          <div class="table-wrap">
+            <table class="files" id="files-table">
+              <thead><tr>
+                <th class="col-check"><input type="checkbox" id="check-all" aria-label="Select all files to encode"></th>
+                <th>File</th><th>Video</th><th class="num">Size</th><th class="num">Bitrate</th><th>Plan</th><th></th>
+              </tr></thead>
+              <tbody></tbody>
+            </table>
+            <div class="empty" id="files-empty">Pick a folder on the left and scan it. Results show up here, and past scans are in the menu above.</div>
+          </div>
+          <div class="actions-bar">
+            <span id="sel-info" class="muted"></span>
+            <button class="btn btn-primary" id="enqueue-btn" disabled>Add to queue</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- COMPARE ─────────────────────────────────────────────── -->
+    <section class="view" data-view="compare">
+      <div class="cmp-empty empty" id="cmp-empty">
+        Open a file from the Library to compare the source with the AV1 encode.
+      </div>
+      <div class="cmp" id="cmp" hidden>
+        <header class="cmp-head">
+          <div class="cmp-title">
+            <h1 id="cmp-name"></h1>
+            <div class="muted" id="cmp-meta"></div>
+          </div>
+          <div class="seg" role="group" aria-label="View mode">
+            <button data-mode="wipe" class="on">Wipe</button>
+            <button data-mode="side">Side by side</button>
+            <button data-mode="still">Still frame</button>
+          </div>
+        </header>
+
+        <div class="viewer" id="viewer" tabindex="0" aria-label="Comparison viewer">
+          <div class="stage" id="stage">
+            <div class="layer layer-src"><video id="v-src" muted playsinline loop preload="auto"></video><img id="i-src" alt="Source still frame"></div>
+            <div class="layer layer-av1" id="layer-av1"><video id="v-av1" muted playsinline loop preload="auto"></video><img id="i-av1" alt="AV1 still frame"></div>
+          </div>
+          <div class="wipe-line" id="wipe-line" aria-hidden="true"></div>
+          <span class="tag tag-src">Source</span>
+          <span class="tag tag-av1" id="tag-av1">AV1</span>
+          <div class="viewer-msg" id="viewer-msg">Click the timeline below to encode a few seconds at that point.</div>
+          <div class="busy" id="busy" hidden><div class="spinner"></div><span id="busy-text"></span></div>
+        </div>
+
+        <div class="transport">
+          <button class="icon-btn" id="play-btn" aria-label="Play">▶</button>
+          <button class="icon-btn" id="step-back" aria-label="Previous frame">‹</button>
+          <button class="icon-btn" id="step-fwd" aria-label="Next frame">›</button>
+          <input type="range" id="clip-pos" min="0" max="1000" value="0" aria-label="Position in clip">
+          <span class="tc" id="tc">00:00:00.00</span>
+          <div class="seg seg-small" role="group" aria-label="Zoom">
+            <button data-zoom="1" class="on">Fit</button>
+            <button data-zoom="2">2×</button>
+            <button data-zoom="4">4×</button>
+          </div>
+        </div>
+
+        <div class="timeline" id="timeline" aria-label="File timeline — click to encode a clip here">
+          <div class="thumbs" id="thumbs"></div>
+          <div class="tl-clip" id="tl-clip" hidden></div>
+          <div class="tl-hover" id="tl-hover" hidden><span></span></div>
+        </div>
+
+        <div class="tune">
+          <div class="tune-block">
+            <label for="q-range" class="tune-label">Quality <b id="q-value"></b></label>
+            <input type="range" id="q-range" step="1">
+            <div class="q-scale"><span id="q-left"></span><span id="q-right"></span></div>
+            <div class="muted small" id="q-note"></div>
+          </div>
+          <div class="tune-block tune-opts">
+            <label>Encoder
+              <select id="enc-select"></select>
+            </label>
+            <label>Clip length
+              <select id="len-select">
+                <option value="3">3 s</option><option value="5" selected>5 s</option>
+                <option value="10">10 s</option><option value="20">20 s</option>
+              </select>
+            </label>
+            <label class="check"><input type="checkbox" id="crop-check" checked> <span id="crop-label">Crop black bars</span></label>
+          </div>
+          <div class="tune-block tune-stats">
+            <div class="clip-stats" id="clip-stats"><span class="muted">No clip encoded yet.</span></div>
+            <div class="size-est" id="size-est">
+              <div class="size-head">
+                <span>Estimated file size</span>
+                <button class="btn btn-small" id="est-btn">Estimate</button>
+              </div>
+              <div class="size-bars" id="size-bars">
+                <div class="sb-row"><span class="sb-label">Source</span><div class="sb-track"><div class="sb-src" id="sb-src"></div></div><span class="sb-val" id="sb-src-val"></span></div>
+                <div class="sb-row"><span class="sb-label">AV1</span><div class="sb-track"><div class="sb-range" id="sb-range"></div><div class="sb-av1" id="sb-av1"></div></div><span class="sb-val" id="sb-av1-val"></span></div>
+              </div>
+              <div class="small" id="est-note"></div>
+            </div>
+          </div>
+          <div class="tune-actions">
+            <button class="btn btn-primary" id="cmp-enqueue">Add to queue with these settings</button>
+            <button class="btn" id="cmp-default">Use as default</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- QUEUE ───────────────────────────────────────────────── -->
+    <section class="view" data-view="queue">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Queue</h2>
+          <div class="q-controls">
+            <span class="muted" id="q-saved"></span>
+            <button class="btn btn-primary" id="q-start">Start</button>
+            <button class="btn" id="q-pause">Pause after this file</button>
+            <button class="btn btn-danger" id="q-cancel">Cancel current file</button>
+            <button class="btn" id="q-clear">Clear finished</button>
+          </div>
+        </div>
+        <ol class="qlist" id="qlist"></ol>
+        <div class="empty" id="q-empty">The queue is empty. Add files from the Library, or from Compare once you've tuned a file.</div>
+      </div>
+    </section>
+
+    <!-- REVIEW ──────────────────────────────────────────────── -->
+    <section class="view" data-view="review">
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Review encodes</h2>
+          <select id="review-select" aria-label="Scan results file"></select>
+        </div>
+        <p class="muted narrow">Originals stay in a hidden <code>.originals</code> folder next to each encoded file until you decide. Watch a few encodes first, then delete the originals to free the space, or restore them if something looks wrong.</p>
+        <div id="review-list"></div>
+        <div class="empty" id="review-empty">No originals waiting for review in this scan.</div>
+      </div>
+    </section>
+
+    <!-- SETTINGS ────────────────────────────────────────────── -->
+    <section class="view" data-view="settings">
+      <div class="panel settings">
+        <div class="panel-head"><h2>Settings</h2></div>
+
+        <fieldset>
+          <legend>Encoder</legend>
+          <div class="enc-grid" id="enc-grid"></div>
+          <button class="btn btn-small" id="enc-detect">Check encoders again</button>
+        </fieldset>
+
+        <fieldset>
+          <legend>Default quality</legend>
+          <p class="muted small narrow"><b>Normal</b> is used for H.264, MPEG-2 and other older codecs. <b>Re-encode</b> is used for HEVC/AV1 files that are over the size limits — they're already efficient, so a stronger setting is fine.</p>
+          <table class="qtable" id="qtable">
+            <thead><tr><th>Encoder</th><th>Scale</th><th>Normal</th><th>Re-encode</th><th></th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </fieldset>
+
+        <fieldset>
+          <legend>Behaviour</legend>
+          <label class="row-label">10-bit and HDR sources on AMD
+            <select id="amd10">
+              <option value="cpu">Encode on the CPU (slower, works)</option>
+              <option value="amd">Try the AMD GPU anyway</option>
+            </select>
+          </label>
+          <p class="muted small narrow">The AMD AV1 encoder can't do 10-bit with quality-based rate control on current drivers, so those files fail on the GPU.</p>
+          <label class="check"><input type="checkbox" id="keep-larger"> Keep an encode even when it's larger than the source</label>
+        </fieldset>
+
+        <fieldset>
+          <legend>Tools</legend>
+          <dl class="tools" id="tools"></dl>
+        </fieldset>
+
+        <div class="actions-bar">
+          <span class="muted" id="settings-note"></span>
+          <button class="btn btn-primary" id="settings-save">Save settings</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- LOG ─────────────────────────────────────────────────── -->
+    <section class="view" data-view="log">
+      <div class="panel log-panel">
+        <div class="panel-head">
+          <h2>Log</h2>
+          <label class="check"><input type="checkbox" id="log-follow" checked> Follow</label>
+        </div>
+        <pre class="log" id="log"></pre>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="toasts" id="toasts" aria-live="polite"></div>
+<script src="app.js"></script>
+</body>
+</html>

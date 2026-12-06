@@ -33,29 +33,42 @@ _DROP_SUBS = {"dvb_teletext", "teletext", "eia_608"}
 class SettingsOptimizer:
     """Return a complete ffmpeg settings dict for a scanned file record."""
 
-    def __init__(self, encoder: str | None = None) -> None:
-        conf = cfg.load()
-        self.encoder = encoder or conf["encoder"]
+    def __init__(self, encoder: str | None = None, conf: dict | None = None) -> None:
+        self.conf = conf or cfg.load()
+        self.encoder = encoder or self.conf["encoder"]
         if self.encoder not in enc.PROFILES:
             raise ValueError(
                 f"Unknown encoder '{self.encoder}' — valid options: {', '.join(enc.PROFILES)}"
             )
-        self.profile = enc.PROFILES[self.encoder]
+        self.profile = enc.get_profile(self.encoder, self.conf)
 
-    def get_settings(self, file_info: dict) -> dict:
+    def get_settings(self, file_info: dict, overrides: dict | None = None) -> dict:
+        """
+        overrides (all optional, used by the UI's per-file tuning):
+          encoder  — force an encoder profile for this file
+          quality  — explicit quality value on the effective encoder's scale
+          crop     — False to disable black-bar cropping
+        """
+        overrides = overrides or {}
         video_info = file_info["video"]
         # HEVC/AV1 sources only reach here when they blew past the size/bitrate limits —
         # they're already efficient codecs, so use the more aggressive quality level.
         is_reencode = video_info["codec"] in ("hevc", "h265", "av1")
 
+        crop = file_info.get("crop")
+        if overrides.get("crop") is False:
+            crop = None
+
         return {
             "path":                 file_info["path"],
             "action":               file_info["action"],
             "size_gb":              file_info["size_gb"],
+            "duration_sec":         round(file_info.get("duration_min", 0) * 60, 2),
             "estimated_saving_gb":  file_info["estimated_saving_gb"],
             "resolution_tier":      video_info["resolution_tier"],
-            "video":                self._video_settings(video_info, is_reencode),
-            "crop":                 file_info.get("crop"),   # "W:H:X:Y" or None
+            "video":                self._video_settings(video_info, is_reencode, overrides),
+            "crop":                 crop,   # "W:H:X:Y" or None
+            "detected_crop":        file_info.get("crop"),
             "audio":                self._audio_settings(file_info["audio_tracks"]),
             "subtitles":            self._subtitle_settings(file_info["subtitle_tracks"]),
             "container":            "mkv",
@@ -63,16 +76,25 @@ class SettingsOptimizer:
 
     # ── video ─────────────────────────────────────────────────────────────────
 
-    def _video_settings(self, video: dict, is_reencode: bool) -> dict:
+    def _effective_encoder(self, use_10bit: bool, requested: str | None) -> tuple[str, str]:
+        """Pick the encoder for this file. Returns (encoder, note)."""
+        encoder = requested or self.encoder
+        if encoder == "amd" and use_10bit and self.conf.get("amd_10bit", "cpu") == "cpu":
+            return "cpu", "10-bit source → CPU encoder (av1_amf can't do 10-bit QVBR)"
+        return encoder, ""
+
+    def _video_settings(self, video: dict, is_reencode: bool, overrides: dict) -> dict:
         bit_depth = video.get("bit_depth", 8)
         hdr       = video.get("hdr", False)
         use_10bit = bit_depth == 10 or hdr
 
-        quality = (
-            self.profile["quality_efficient"]
-            if is_reencode
-            else self.profile["quality_transparent"]
+        encoder, encoder_note = self._effective_encoder(use_10bit, overrides.get("encoder"))
+        profile = enc.get_profile(encoder, self.conf)
+
+        default_quality = (
+            profile["quality_efficient"] if is_reencode else profile["quality_transparent"]
         )
+        quality = int(overrides["quality"]) if overrides.get("quality") is not None else default_quality
 
         # Colour primaries / transfer / matrix
         if hdr:
@@ -111,10 +133,13 @@ class SettingsOptimizer:
         source_bitrate_kbps = video.get("bitrate_kbps", 0)
 
         return {
-            "encoder_profile":  self.encoder,
-            "codec":            self.profile["codec"],
+            "encoder_profile":  encoder,
+            "encoder_note":     encoder_note,
+            "codec":            profile["codec"],
             "quality":          quality,
-            "quality_label":    f"{self.profile['quality_label']} {quality}",
+            "default_quality":  default_quality,
+            "quality_kind":     "efficient" if is_reencode else "transparent",
+            "quality_label":    f"{profile['quality_label']} {quality}",
             "maxrate_kbps":     source_bitrate_kbps,
             "bitdepth":         10 if use_10bit else 8,
             "color_primaries":  primaries,

@@ -30,54 +30,21 @@ Outputs:
 
 import argparse
 import logging
-import random
 import re
-import string
 import sys
 from datetime import datetime
 from pathlib import Path
 
 import config as cfg
+import library
+import paths
 import preview as prev
 from scanner import VideoScanner
 from optimizer import SettingsOptimizer
 from transcoder import Transcoder, already_encoded
 
-BASE_DIR = Path(__file__).parent
-LOGS_DIR = BASE_DIR / "logs"
-RESULTS_DIR = BASE_DIR / "results"
-
-
-# Folder names that are too generic to use alone (would collide across series/movies)
-_GENERIC_NAMES = {
-    "season", "specials", "extras", "bonus", "featurettes",
-    "movies", "films", "video", "videos", "media",
-    "downloads", "converted", "encode", "encoded",
-}
-_GENERIC_PATTERNS = [
-    re.compile(r"^season\s*\d+$", re.IGNORECASE),
-    re.compile(r"^s\d{1,2}$", re.IGNORECASE),
-    re.compile(r"^disc\s*\d+$", re.IGNORECASE),
-    re.compile(r"^part\s*\d+$", re.IGNORECASE),
-    re.compile(r"^vol(ume)?\s*\d+$", re.IGNORECASE),
-]
-
-
-def _scan_json_name(folder: Path, timestamp: str) -> Path:
-    """Build a results filename from the scanned folder name + timestamp."""
-    raw = folder.resolve().name
-    # Sanitize to filesystem-safe characters
-    safe = re.sub(r"[^\w\-]", "_", raw).strip("_") or "scan"
-
-    is_generic = (
-        raw.lower() in _GENERIC_NAMES
-        or any(p.match(raw) for p in _GENERIC_PATTERNS)
-    )
-    if is_generic:
-        rand = "".join(random.choices(string.ascii_lowercase + string.digits, k=4))
-        safe = f"{safe}_{rand}"
-
-    return RESULTS_DIR / f"{safe}.json"
+LOGS_DIR = paths.LOGS_DIR
+RESULTS_DIR = paths.RESULTS_DIR
 
 
 # ── logging ───────────────────────────────────────────────────────────────────
@@ -130,7 +97,7 @@ def _resolve_scan_json(args: argparse.Namespace) -> Path | None:
 def _pick_scan_json() -> Path | None:
     """List JSON files in results/ newest-first and let the user pick one."""
     RESULTS_DIR.mkdir(exist_ok=True)
-    files = sorted(RESULTS_DIR.glob("*.json"), reverse=True)
+    files = [Path(x["path"]) for x in library.list_scans()]
 
     if not files:
         logging.error(f"No scan JSON files found in {RESULTS_DIR}")
@@ -153,14 +120,8 @@ def _pick_scan_json() -> Path | None:
         return None
 
 
-def _find_orig_folders(scan_records: list[dict]) -> list[Path]:
-    """Return all .originals folders that exist in the scanned paths' directories."""
-    folders = {Path(r["path"]).parent for r in scan_records}
-    return sorted(f / ".originals" for f in folders if (f / ".originals").is_dir())
-
-
 def _clean_orig_files(scan_records: list[dict], dry_run: bool = False) -> None:
-    orig_dirs = _find_orig_folders(scan_records)
+    orig_dirs = library.find_orig_folders(scan_records)
 
     if not orig_dirs:
         logging.info("No .originals folders found.")
@@ -188,26 +149,30 @@ def _clean_orig_files(scan_records: list[dict], dry_run: bool = False) -> None:
         logging.info("Clean cancelled.")
         return
 
-    deleted, errors = 0, 0
-    for f in orig_files:
-        try:
-            f.unlink()
-            logging.info(f"  Deleted: {f.name}")
-            deleted += 1
-        except Exception as e:
-            logging.error(f"  Failed to delete {f.name}: {e}")
-            errors += 1
+    library.clean_originals(orig_dirs)
 
-    # Remove now-empty .originals folders
-    for d in orig_dirs:
-        try:
-            if d.is_dir() and not any(d.iterdir()):
-                d.rmdir()
-                logging.info(f"  Removed empty folder: {d}")
-        except Exception:
-            pass
 
-    logging.info(f"Deleted {deleted} file(s), {errors} error(s)  (freed ~{total_gb:.2f} GB)")
+class _ProgressLine:
+    """Single updating terminal line for ffmpeg progress (CLI only)."""
+
+    def __init__(self) -> None:
+        self.tty = sys.stdout.isatty()
+        self.last = 0.0
+
+    def __call__(self, p: dict) -> None:
+        import time
+        now = time.time()
+        if not p.get("done") and now - self.last < 1.0:
+            return
+        self.last = now
+        pct = f"{p['percent']:5.1f}%" if p.get("percent") is not None else "  ?  "
+        eta = p.get("eta_sec")
+        eta_s = f"{int(eta // 3600)}:{int(eta % 3600 // 60):02d}:{int(eta % 60):02d}" if eta is not None else "--:--"
+        line = f"  {pct}  {p.get('fps', 0):6.1f} fps  {p.get('speed', 0):5.2f}x  ETA {eta_s}"
+        if self.tty:
+            print("\r" + line, end="\n" if p.get("done") else "", flush=True)
+        elif p.get("done") or int(p.get("percent") or 0) % 10 == 0:
+            print(line, flush=True)
 
 
 # ── commands ──────────────────────────────────────────────────────────────────
@@ -216,7 +181,7 @@ def cmd_scan(args: argparse.Namespace, _setup_log: bool = True) -> Path:
     if _setup_log:
         _add_file_logging("scan", args.folder.resolve().name, args.timestamp)
     RESULTS_DIR.mkdir(exist_ok=True)
-    out = args.out or _scan_json_name(args.folder, args.timestamp)
+    out = args.out or library.scan_json_name(args.folder)
     conf = cfg.load()
     scanner = VideoScanner(ffprobe_path=conf["ffprobe_path"], ffmpeg_path=conf["ffmpeg_path"])
     scanner.scan_folder(args.folder)
@@ -253,7 +218,7 @@ def cmd_encode(args: argparse.Namespace, _setup_log: bool = True,
         return
 
     conf = cfg.load()
-    optimizer = SettingsOptimizer(encoder=conf["encoder"])
+    optimizer = SettingsOptimizer(conf=conf)
     transcoder = Transcoder(ffmpeg_path=conf["ffmpeg_path"],
                             mkvpropedit_path=conf.get("mkvpropedit_path", "mkvpropedit"))
 
@@ -298,9 +263,10 @@ def cmd_encode(args: argparse.Namespace, _setup_log: bool = True,
         logging.info("-" * 60)
 
         settings = optimizer.get_settings(rec)
-        ok = transcoder.transcode(settings, keep_larger=args.keep_larger)
+        result = transcoder.transcode(settings, keep_larger=args.keep_larger,
+                                      on_progress=_ProgressLine())
 
-        (success if ok else failed).append(name)
+        (success if result.ok else failed).append(name if result.ok else f"{name}  ({result.message})")
 
     logging.info("")
     logging.info("=" * 60)
@@ -337,19 +303,13 @@ def cmd_revert(args: argparse.Namespace) -> None:
     _add_file_logging("revert", scan_path.stem, args.timestamp)
     logging.info(f"Loading: {scan_path.name}")
     all_records = VideoScanner.load_json(scan_path)
-    orig_dirs = _find_orig_folders(all_records)
+    orig_dirs = library.find_orig_folders(all_records)
 
     if not orig_dirs:
         logging.info("No .originals folders found — nothing to revert.")
         return
 
-    # Build (original, transcoded) pairs
-    pairs: list[tuple[Path, Path]] = []
-    for orig_dir in orig_dirs:
-        for orig_file in sorted(f for f in orig_dir.iterdir() if f.is_file()):
-            transcoded = orig_dir.parent / (orig_file.stem + ".mkv")
-            pairs.append((orig_file, transcoded))
-
+    pairs = library.revert_pairs(orig_dirs)
     if not pairs:
         logging.info("No files to revert.")
         return
@@ -370,37 +330,7 @@ def cmd_revert(args: argparse.Namespace) -> None:
         logging.info("Cancelled.")
         return
 
-    reverted, errors = 0, 0
-    for orig_file, transcoded in pairs:
-        dest = orig_file.parent.parent / orig_file.name  # back to the season folder
-
-        # Safety check: don't overwrite something unexpected
-        if dest.exists() and dest != transcoded:
-            logging.error(f"  Skipped {orig_file.name}: {dest.name} already exists and is not the transcoded file")
-            errors += 1
-            continue
-
-        try:
-            if transcoded.exists():
-                transcoded.unlink()
-                logging.info(f"  Deleted transcoded: {transcoded.name}")
-            orig_file.rename(dest)
-            logging.info(f"  Restored: {dest.name}")
-            reverted += 1
-        except Exception as e:
-            logging.error(f"  Error reverting {orig_file.name}: {e}")
-            errors += 1
-
-    # Remove now-empty .originals folders
-    for d in orig_dirs:
-        try:
-            if d.is_dir() and not any(d.iterdir()):
-                d.rmdir()
-                logging.info(f"  Removed empty folder: {d}")
-        except Exception:
-            pass
-
-    logging.info(f"Reverted {reverted} file(s), {errors} error(s)")
+    library.revert_originals(orig_dirs)
 
 
 def cmd_preview(args: argparse.Namespace) -> None:
@@ -415,7 +345,7 @@ def cmd_run(args: argparse.Namespace) -> None:
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
     timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
     _init_logging()
 
@@ -467,7 +397,7 @@ def main() -> None:
     p_run.add_argument("--keep-larger", action="store_true", dest="keep_larger",
                        help="Keep encoded file even if it is larger than the source")
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     args.timestamp = timestamp  # made available to all commands for log naming
 
     dispatch = {"preview": cmd_preview, "scan": cmd_scan, "encode": cmd_encode, "clean": cmd_clean, "revert": cmd_revert, "run": cmd_run}

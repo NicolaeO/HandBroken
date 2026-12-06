@@ -19,12 +19,13 @@ import sys
 from pathlib import Path
 
 import config as cfg
+import paths
 import encoders as enc
 from optimizer import SettingsOptimizer
 from scanner import VideoScanner
 from transcoder import color_flags, setparams_filter
 
-PREVIEW_DIR = Path(__file__).parent / ".preview"
+PREVIEW_DIR = paths.PREVIEW_DIR
 DEFAULT_DURATION = 10  # seconds
 
 logger = logging.getLogger(__name__)
@@ -79,9 +80,11 @@ def _encode_clip(src: Path, start: int, duration: int, quality: int,
     if settings.get("crop"):
         filters.append(f"crop={settings['crop']}")
     filters.append(setparams_filter(vs))
+    filters += enc.filter_suffix(vs["encoder_profile"], vs["bitdepth"])
 
     _run([
         ffmpeg, "-hide_banner", "-loglevel", "error",
+        *enc.input_flags(vs["encoder_profile"]),
         "-ss", str(start), "-i", str(src),
         "-t", str(duration),
         "-map", "0:v:0", "-map", "0:a:0?",
@@ -99,8 +102,6 @@ def run_preview(file_path: str,
                 start: int | None = None,
                 duration: int = DEFAULT_DURATION) -> None:
     conf    = cfg.load()
-    encoder = conf["encoder"]
-    profile = enc.PROFILES[encoder]
     ffmpeg  = conf["ffmpeg_path"]
     ffprobe = conf["ffprobe_path"]
 
@@ -117,7 +118,12 @@ def run_preview(file_path: str,
         logger.error(f"Could not probe {src} — is it a valid video file?")
         sys.exit(1)
     record["action"] = "transcode"   # preview even files the scan would skip
-    settings = SettingsOptimizer(encoder=encoder).get_settings(record)
+    settings = SettingsOptimizer(conf=conf).get_settings(record)
+    # The effective encoder can differ from config (e.g. 10-bit on AMD → CPU)
+    encoder = settings["video"]["encoder_profile"]
+    profile = enc.get_profile(encoder, conf)
+    if settings["video"].get("encoder_note"):
+        logger.info(f"  Note: {settings['video']['encoder_note']}")
 
     if start is None:
         start = _auto_start(record["duration_min"] * 60)

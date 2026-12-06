@@ -15,9 +15,12 @@ import shutil
 import subprocess
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 import encoders
+import ffrun
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +88,25 @@ def color_flags(vs: dict) -> list[str]:
     return flags
 
 
+@dataclass
+class TranscodeResult:
+    """
+    status: done | skipped | kept_original | failed | cancelled
+      done           encoded and replaced the original
+      skipped        already encoded by a previous run
+      kept_original  encode was larger than the source → discarded (not an error)
+    """
+    status: str
+    message: str = ""
+    in_bytes: int = 0
+    out_bytes: int = 0
+    elapsed_sec: float = 0.0
+
+    @property
+    def ok(self) -> bool:
+        return self.status in ("done", "skipped", "kept_original")
+
+
 class Transcoder:
     def __init__(self, ffmpeg_path: str = FFMPEG, mkvpropedit_path: str = MKVPROPEDIT):
         self.ffmpeg_path       = ffmpeg_path
@@ -92,23 +114,26 @@ class Transcoder:
 
     # ── public ────────────────────────────────────────────────────────────────
 
-    def transcode(self, settings: dict, keep_larger: bool = False) -> bool:
+    def transcode(self, settings: dict, keep_larger: bool = False,
+                  on_progress: Callable[[dict], None] | None = None,
+                  cancel: threading.Event | None = None) -> TranscodeResult:
         """
-        Encode one file. Returns True on success (including the no-replace case
-        where the output was larger than the input).
+        Encode one file.
 
-        keep_larger: if True, skip the size guard and always replace the original.
+        keep_larger : skip the size guard and always replace the original
+        on_progress : callback with ffmpeg progress dicts (see ffrun.run)
+        cancel      : set to stop the encode; temp file is removed, original untouched
         """
         src = Path(settings["path"])
 
         # Resume: original already parked in .originals → this file was done in a previous run
         if already_encoded(src):
-            logger.info(f"  Already encoded (original in .originals/) — skipping")
-            return True
+            logger.info("  Already encoded (original in .originals/) — skipping")
+            return TranscodeResult("skipped", "already encoded in a previous run")
 
         if not src.exists():
             logger.error(f"  Source not found: {src}")
-            return False
+            return TranscodeResult("failed", "source file not found")
 
         temp_out  = src.parent / f"_TEMP_{src.stem}.mkv"
         orig_dir  = src.parent / ".originals"
@@ -118,11 +143,9 @@ class Transcoder:
         # Name clash: e.g. Movie.avi when Movie.mkv already exists next to it —
         # encoding would end with nowhere to put the result. Check before wasting an encode.
         if final != src and final.exists():
-            logger.error(
-                f"  Output name clash: {final.name} already exists in this folder — skipping. "
-                f"Rename one of the files and re-run."
-            )
-            return False
+            msg = f"{final.name} already exists in this folder — rename one of the files"
+            logger.error(f"  Output name clash: {msg}")
+            return TranscodeResult("failed", f"name clash: {msg}")
 
         # Guard: if a previous failed run left a temp file, remove it
         if temp_out.exists():
@@ -131,33 +154,57 @@ class Transcoder:
 
         cmd = self._build_command(src, temp_out, settings)
         self._log_plan(settings, src)
+        logger.debug("  " + subprocess.list2cmdline(cmd))
 
         in_bytes = src.stat().st_size
         start = time.time()
-        aborted = threading.Event()
+
+        def _watchdog() -> str | None:
+            # Encoder running near-lossless (bad quality settings) → temp balloons
+            if time.time() - start < _SANITY_CHECK_AFTER_SEC:
+                return None
+            try:
+                temp_bytes = temp_out.stat().st_size
+            except FileNotFoundError:
+                return None
+            if temp_bytes > in_bytes * _SANITY_MAX_RATIO:
+                return (f"temp is {temp_bytes / 1024**3:.1f} GB vs source "
+                        f"{in_bytes / 1024**3:.1f} GB — quality setting likely too high")
+            return None
 
         try:
-            proc = subprocess.Popen(cmd)
-            self._watch_size(proc, temp_out, in_bytes, aborted)
-            proc.wait()
-            result = proc
+            res = ffrun.run_retry(cmd, duration=settings.get("duration_sec") or None,
+                            on_progress=on_progress, cancel=cancel, watchdog=_watchdog,
+                                  stall_timeout=180)
         except Exception as e:
             logger.error(f"  ffmpeg exception: {e}")
             self._cleanup(temp_out)
-            return False
+            return TranscodeResult("failed", f"ffmpeg could not start: {e}", in_bytes)
 
         elapsed = time.time() - start
         logger.info(f"  Encode time: {int(elapsed // 60)}m {int(elapsed % 60)}s")
 
-        if aborted.is_set():
-            logger.error("  Aborted: temp file grew beyond sanity limit — QP values likely too low")
+        if res.cancelled:
+            logger.warning("  Cancelled — original untouched")
             self._cleanup(temp_out)
-            return False
+            return TranscodeResult("cancelled", "cancelled by user", in_bytes, 0, elapsed)
 
-        if result.returncode != 0:
-            logger.error(f"  ffmpeg failed (exit {result.returncode})")
+        if res.aborted_reason:
+            logger.error(f"  SANITY CHECK FAILED: {res.aborted_reason}")
             self._cleanup(temp_out)
-            return False
+            return TranscodeResult("failed", res.aborted_reason, in_bytes, 0, elapsed)
+
+        if res.output and res.output != str(temp_out):
+            # a retry wrote to a different temp name; earlier attempt files may be locked
+            self._cleanup(temp_out)
+            temp_out = Path(res.output)
+
+        if not res.ok:
+            err = res.error_text()
+            logger.error(f"  ffmpeg failed (exit {res.returncode}):\n    " + err.replace("\n", "\n    "))
+            self._cleanup(temp_out)
+            return TranscodeResult("failed", err.splitlines()[-1] if err else f"ffmpeg exit {res.returncode}",
+                                   in_bytes, 0, elapsed)
 
         # Size guard
         out_bytes = temp_out.stat().st_size
@@ -175,7 +222,9 @@ class Transcoder:
                     f"keeping original and discarding encode"
                 )
                 self._cleanup(temp_out)
-                return True  # Not an error; source is already optimal
+                return TranscodeResult("kept_original",
+                                       f"encode was {ratio:.0%} of the source — original kept",
+                                       in_bytes, out_bytes, elapsed)
 
         # Replace original
         try:
@@ -189,14 +238,14 @@ class Transcoder:
         except Exception as e:
             logger.error(f"  Error replacing file: {e}")
             self._cleanup(temp_out)
-            return False
+            return TranscodeResult("failed", f"could not replace file: {e}", in_bytes, out_bytes, elapsed)
 
         try:
             self._clean_metadata(final)
         except Exception as e:
             logger.error(f"  Error cleaning metadata: {e}")
 
-        return True
+        return TranscodeResult("done", f"{ratio:.0%} of original", in_bytes, out_bytes, elapsed)
 
     # ── command builder ───────────────────────────────────────────────────────
 
@@ -205,7 +254,8 @@ class Transcoder:
         audio_tracks = settings["audio"]
         subtitle_tracks = settings["subtitles"]
 
-        cmd = [self.ffmpeg_path, "-i", str(src)]
+        encoder = vs["encoder_profile"]
+        cmd = [self.ffmpeg_path, *encoders.input_flags(encoder), "-i", str(src)]
 
         # ── stream mapping ───────────────────────────────────────────────────
         cmd += ["-map", "0:v:0"]                    # first video stream only
@@ -224,6 +274,7 @@ class Transcoder:
             filters.append(f"crop={settings['crop']}")
 
         filters.append(setparams_filter(vs))
+        filters += encoders.filter_suffix(encoder, vs["bitdepth"])
         cmd += ["-vf", ",".join(filters)]
 
         # ── video encoder flags (encoder-specific, from encoders.py) ─────────
@@ -263,6 +314,8 @@ class Transcoder:
         logger.info(f"  File   : {src.name}  ({settings['size_gb']:.2f} GB)")
         maxrate_str = f"  maxrate={vs['maxrate_kbps']}k" if vs.get("maxrate_kbps", 0) > 0 else ""
         logger.info(f"  Video  : {vs['codec']} {vs['bitdepth']}bit  {vs['quality_label']}{maxrate_str}")
+        if vs.get("encoder_note"):
+            logger.info(f"  Note   : {vs['encoder_note']}")
         if settings.get("crop"):
             logger.info(f"  Crop   : {settings['crop']} (black bars removed)")
         for t in settings["audio"]:
@@ -271,32 +324,6 @@ class Transcoder:
             if t["codec"] != "copy":
                 logger.info(f"  Sub   [{t['lang']}]: {t['reason']}")
 
-
-    def _watch_size(self, proc: subprocess.Popen, temp: Path,
-                    in_bytes: int, aborted: threading.Event) -> None:
-        """Background thread: kill ffmpeg if temp file exceeds sanity limit."""
-        def _run():
-            time.sleep(_SANITY_CHECK_AFTER_SEC)
-            while proc.poll() is None:
-                try:
-                    if temp.exists():
-                        temp_bytes = temp.stat().st_size
-                        if temp_bytes > in_bytes * _SANITY_MAX_RATIO:
-                            in_gb   = in_bytes  / 1024 ** 3
-                            temp_gb = temp_bytes / 1024 ** 3
-                            logger.error(
-                                f"  SANITY CHECK FAILED: temp is {temp_gb:.1f} GB "
-                                f"vs source {in_gb:.1f} GB — killing ffmpeg"
-                            )
-                            aborted.set()
-                            proc.kill()
-                            return
-                except FileNotFoundError:
-                    pass
-                time.sleep(30)
-
-        t = threading.Thread(target=_run, daemon=True)
-        t.start()
 
     def _cleanup(self, path: Path) -> None:
         if path.exists():
@@ -327,7 +354,7 @@ class Transcoder:
             "--tags", "all:",
         ]
         logger.info(f"  Cleaning metadata: {file_path.name}")
-        result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8")
+        result = ffrun.run_simple(cmd)
 
         if result.returncode == 0:
             logger.info("  Metadata cleaned OK")
