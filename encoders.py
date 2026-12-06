@@ -108,10 +108,12 @@ def check_encoder(encoder: str, ffmpeg_path: str = "ffmpeg") -> bool:
 
     codec = PROFILES[encoder]["codec"]
 
-    # Minimal test encode — 1 second of synthetic video
+    # Minimal test encode — 1 second of synthetic video.
+    # Must be reasonably sized: av1_amf refuses to init below ~320x240
+    # (128x128 / 256x256 fail with "encoder->Init() failed with error 4").
     base = [
         ffmpeg_path, "-hide_banner", "-loglevel", "error",
-        "-f", "lavfi", "-i", "nullsrc=s=128x128:r=1",
+        "-f", "lavfi", "-i", "nullsrc=s=640x360:r=1",
         "-t", "1",
         "-c:v", codec,
     ]

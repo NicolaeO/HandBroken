@@ -2,23 +2,30 @@
 run.py — main entry point for the batch transcoder.
 
 Usage:
-  python run.py scan   <folder> [--out scan.json]
-  python run.py encode [--dry-run] [--clean]
-  python run.py run    <folder> [--dry-run] [--clean]
-  python run.py clean
+  python run.py scan    <folder> [--out scan.json]
+  python run.py encode  [--scan results/x.json] [--dry-run] [--clean] [--keep-larger]
+  python run.py run     <folder> [--dry-run] [--clean] [--keep-larger]
+  python run.py clean   [--scan results/x.json] [--dry-run]
+  python run.py revert  [--scan results/x.json] [--dry-run]
+  python run.py preview <file> [--start N] [--duration N]
 
-  scan   : probe all video files in <folder>, write results/<timestamp>_scan.json
-  encode : pick a scan JSON, transcode files marked "transcode"
-  run    : scan + encode in one step
-  clean  : pick a scan JSON, delete all _ORIG_ files from those folders
+  scan    : probe all video files in <folder>, write results/<folder>.json
+  encode  : pick a scan JSON (or pass --scan), transcode files marked "transcode".
+            Files already encoded by a previous run are skipped, so an
+            interrupted batch can simply be re-run.
+  run     : scan + encode the fresh scan in one step
+  clean   : delete .originals/ folders for a scan, after verifying encodes
+  revert  : restore originals from .originals/ and delete the encoded versions
+  preview : encode short clips at several quality levels for comparison
 
 Flags:
-  --dry-run   show what would be done, but do not encode or delete anything
-  --clean     after encoding, also delete the _ORIG_ files (same as running clean afterwards)
+  --dry-run      show what would be done, but do not encode or delete anything
+  --clean        after encoding, also delete .originals/ (same as running clean afterwards)
+  --keep-larger  keep the encoded file even if it is larger than the source
 
 Outputs:
-  logs/YYYY-MM-DD_HH-MM-SS.log   one log file per run
-  results/<timestamp>_scan.json  scan output (same timestamp as the log)
+  logs/{action}_{folder}_{YYYY-MM-DD_HH-MM-SS}.log   one log file per run
+  results/<folder>.json                             scan output
 """
 
 import argparse
@@ -34,7 +41,7 @@ import config as cfg
 import preview as prev
 from scanner import VideoScanner
 from optimizer import SettingsOptimizer
-from transcoder import Transcoder
+from transcoder import Transcoder, already_encoded
 
 BASE_DIR = Path(__file__).parent
 LOGS_DIR = BASE_DIR / "logs"
@@ -80,6 +87,13 @@ _LOG_FMT = "%(asctime)s %(levelname)-8s %(message)s"
 
 def _init_logging() -> None:
     """Stdout-only logging used until we know the action + folder name."""
+    # Windows consoles / redirected output default to cp1252, which can't encode
+    # the arrows and non-ASCII filenames we log. Force UTF-8 and never crash on output.
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
     logging.basicConfig(level=logging.INFO, format=_LOG_FMT,
                         handlers=[logging.StreamHandler(sys.stdout)])
 
@@ -101,6 +115,17 @@ def _add_file_logging(action: str, folder_name: str, timestamp: str) -> None:
 
 
 # ── shared helpers ────────────────────────────────────────────────────────────
+
+def _resolve_scan_json(args: argparse.Namespace) -> Path | None:
+    """Use --scan if given, otherwise ask the user to pick from results/."""
+    scan = getattr(args, "scan", None)
+    if scan is None:
+        return _pick_scan_json()
+    if not scan.is_file():
+        logging.error(f"Scan file not found: {scan}")
+        return None
+    return scan
+
 
 def _pick_scan_json() -> Path | None:
     """List JSON files in results/ newest-first and let the user pick one."""
@@ -187,19 +212,22 @@ def _clean_orig_files(scan_records: list[dict], dry_run: bool = False) -> None:
 
 # ── commands ──────────────────────────────────────────────────────────────────
 
-def cmd_scan(args: argparse.Namespace, _setup_log: bool = True) -> None:
+def cmd_scan(args: argparse.Namespace, _setup_log: bool = True) -> Path:
     if _setup_log:
         _add_file_logging("scan", args.folder.resolve().name, args.timestamp)
     RESULTS_DIR.mkdir(exist_ok=True)
     out = args.out or _scan_json_name(args.folder, args.timestamp)
-    scanner = VideoScanner()
+    conf = cfg.load()
+    scanner = VideoScanner(ffprobe_path=conf["ffprobe_path"], ffmpeg_path=conf["ffmpeg_path"])
     scanner.scan_folder(args.folder)
     scanner.save_json(out)
     logging.info(f"Results: {out}")
+    return out
 
 
-def cmd_encode(args: argparse.Namespace, _setup_log: bool = True) -> None:
-    scan_path = _pick_scan_json()
+def cmd_encode(args: argparse.Namespace, _setup_log: bool = True,
+               scan_path: Path | None = None) -> None:
+    scan_path = scan_path or _resolve_scan_json(args)
     if scan_path is None:
         logging.error("No scan JSON file selected.")
         return
@@ -208,10 +236,20 @@ def cmd_encode(args: argparse.Namespace, _setup_log: bool = True) -> None:
         _add_file_logging("encode", scan_path.stem, args.timestamp)
     logging.info(f"Loading: {scan_path.name}")
     all_records = VideoScanner.load_json(scan_path)
-    to_transcode = [r for r in all_records if r["action"] == "transcode"]
+    marked = [r for r in all_records if r["action"] == "transcode"]
+
+    # Resume support: drop files a previous (interrupted) run already finished
+    to_transcode, done = [], []
+    for r in marked:
+        (done if already_encoded(Path(r["path"])) else to_transcode).append(r)
+    if done:
+        logging.info(f"Already encoded in a previous run: {len(done)} file(s) — skipping")
 
     if not to_transcode:
         logging.info("Nothing to transcode.")
+        if args.clean and not args.dry_run:
+            logging.info("")
+            _clean_orig_files(all_records)
         return
 
     conf = cfg.load()
@@ -281,7 +319,7 @@ def cmd_encode(args: argparse.Namespace, _setup_log: bool = True) -> None:
 
 
 def cmd_clean(args: argparse.Namespace) -> None:
-    scan_path = _pick_scan_json()
+    scan_path = _resolve_scan_json(args)
     if scan_path is None:
         return
 
@@ -292,7 +330,7 @@ def cmd_clean(args: argparse.Namespace) -> None:
 
 
 def cmd_revert(args: argparse.Namespace) -> None:
-    scan_path = _pick_scan_json()
+    scan_path = _resolve_scan_json(args)
     if scan_path is None:
         return
 
@@ -371,8 +409,8 @@ def cmd_preview(args: argparse.Namespace) -> None:
 
 def cmd_run(args: argparse.Namespace) -> None:
     _add_file_logging("run", args.folder.resolve().name, args.timestamp)
-    cmd_scan(args, _setup_log=False)
-    cmd_encode(args, _setup_log=False)
+    scan_path = cmd_scan(args, _setup_log=False)
+    cmd_encode(args, _setup_log=False, scan_path=scan_path)
 
 
 # ── CLI ───────────────────────────────────────────────────────────────────────
@@ -382,7 +420,7 @@ def main() -> None:
     _init_logging()
 
     parser = argparse.ArgumentParser(
-        description="Batch HEVC transcoder using ffmpeg + AMD AMF",
+        description="Batch AV1 transcoder using ffmpeg (AMD AMF / NVIDIA NVENC / CPU SVT-AV1)",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     sub = parser.add_subparsers(dest="command", required=True)
@@ -399,10 +437,11 @@ def main() -> None:
     p_scan = sub.add_parser("scan", help="Probe folder and write scan JSON")
     p_scan.add_argument("folder", type=Path, help="Folder to scan (recursive)")
     p_scan.add_argument("--out", type=Path, default=None,
-                        help="Output JSON path (default: results/<timestamp>_<folder>.json)")
+                        help="Output JSON path (default: results/<folder>.json)")
 
     # encode
     p_enc = sub.add_parser("encode", help="Pick a scan JSON and encode")
+    p_enc.add_argument("--scan", type=Path, default=None, help="Scan JSON to use (default: pick interactively from results/)")
     p_enc.add_argument("--dry-run", action="store_true", help="Show plan only, do not encode")
     p_enc.add_argument("--clean", action="store_true", help="Delete .originals after encoding")
     p_enc.add_argument("--keep-larger", action="store_true", dest="keep_larger",
@@ -410,17 +449,19 @@ def main() -> None:
 
     # clean
     p_cln = sub.add_parser("clean", help="Delete originals from .originals/ after verifying encodes are good")
+    p_cln.add_argument("--scan", type=Path, default=None, help="Scan JSON to use (default: pick interactively from results/)")
     p_cln.add_argument("--dry-run", action="store_true", help="Show what would be deleted, do not delete")
 
     # revert
     p_rev = sub.add_parser("revert", help="Restore originals from .originals/ and delete the transcoded versions")
+    p_rev.add_argument("--scan", type=Path, default=None, help="Scan JSON to use (default: pick interactively from results/)")
     p_rev.add_argument("--dry-run", action="store_true", help="Show what would be changed, do not change anything")
 
     # run (scan + encode)
     p_run = sub.add_parser("run", help="Scan folder then encode in one step")
     p_run.add_argument("folder", type=Path, help="Folder to scan and encode")
     p_run.add_argument("--out", type=Path, default=None,
-                       help="Override scan JSON path (default: results/<timestamp>_<folder>.json)")
+                       help="Override scan JSON path (default: results/<folder>.json)")
     p_run.add_argument("--dry-run", action="store_true", help="Show plan only, do not encode")
     p_run.add_argument("--clean", action="store_true", help="Delete .originals after encoding")
     p_run.add_argument("--keep-larger", action="store_true", dest="keep_larger",

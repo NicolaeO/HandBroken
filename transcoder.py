@@ -34,6 +34,57 @@ _SANITY_CHECK_AFTER_SEC = 120    # start checking after 2 minutes
 _SANITY_MAX_RATIO       = 2.0    # abort if temp is already 2x the source size
 
 
+def output_path(src: Path) -> Path:
+    """Final location of the encoded file for a given source."""
+    return src.parent / (src.stem + ".mkv")
+
+
+def already_encoded(src: Path) -> bool:
+    """
+    True if a previous run already encoded this file:
+      - original parked in .originals/, or
+      - source is gone but its .mkv output sits in its place (originals already cleaned).
+    """
+    if (src.parent / ".originals" / src.name).exists():
+        return True
+    out = output_path(src)
+    return out != src and not src.exists() and out.exists()
+
+
+def setparams_filter(vs: dict) -> str:
+    """
+    setparams marks decoded frames with explicit colour info before encoding.
+    This writes colour data into the AV1 bitstream (sequence header OBU),
+    not just the container — hardware decoders (AMD, Intel) read the bitstream,
+    not the container tags, so without this they default to unspecified and
+    render colours wrong (blue/dark tint).
+
+    Range is only set when the source explicitly declares it (or HDR, which is
+    always limited). Forcing "tv" on an untagged source triggers a range
+    conversion that crushes blacks and makes the output darker.
+    """
+    f = (
+        f"setparams=colorspace={vs['colorspace']}"
+        f":color_primaries={vs['color_primaries']}"
+        f":color_trc={vs['color_trc']}"
+    )
+    if vs.get("color_range"):
+        f += f":range={'limited' if vs['color_range'] == 'tv' else vs['color_range']}"
+    return f
+
+
+def color_flags(vs: dict) -> list[str]:
+    """Container/encoder colour tags — without these players may render colours wrong."""
+    flags = [
+        "-color_primaries", vs["color_primaries"],
+        "-color_trc",       vs["color_trc"],
+        "-colorspace",      vs["colorspace"],
+    ]
+    if vs.get("color_range"):
+        flags += ["-color_range", vs["color_range"]]
+    return flags
+
+
 class Transcoder:
     def __init__(self, ffmpeg_path: str = FFMPEG, mkvpropedit_path: str = MKVPROPEDIT):
         self.ffmpeg_path       = ffmpeg_path
@@ -49,6 +100,12 @@ class Transcoder:
         keep_larger: if True, skip the size guard and always replace the original.
         """
         src = Path(settings["path"])
+
+        # Resume: original already parked in .originals → this file was done in a previous run
+        if already_encoded(src):
+            logger.info(f"  Already encoded (original in .originals/) — skipping")
+            return True
+
         if not src.exists():
             logger.error(f"  Source not found: {src}")
             return False
@@ -56,6 +113,16 @@ class Transcoder:
         temp_out  = src.parent / f"_TEMP_{src.stem}.mkv"
         orig_dir  = src.parent / ".originals"
         orig_out  = orig_dir / src.name
+        final     = output_path(src)
+
+        # Name clash: e.g. Movie.avi when Movie.mkv already exists next to it —
+        # encoding would end with nowhere to put the result. Check before wasting an encode.
+        if final != src and final.exists():
+            logger.error(
+                f"  Output name clash: {final.name} already exists in this folder — skipping. "
+                f"Rename one of the files and re-run."
+            )
+            return False
 
         # Guard: if a previous failed run left a temp file, remove it
         if temp_out.exists():
@@ -114,7 +181,6 @@ class Transcoder:
         try:
             orig_dir.mkdir(exist_ok=True)
             src.rename(orig_out)
-            final = src.parent / (src.stem + ".mkv")
             temp_out.rename(final)
             in_gb = in_bytes / 1024 ** 3
             out_gb = out_bytes / 1024 ** 3
@@ -157,38 +223,12 @@ class Transcoder:
         if settings.get("crop"):
             filters.append(f"crop={settings['crop']}")
 
-        # setparams marks decoded frames with explicit colour info before encoding.
-        # This writes colour data into the AV1 bitstream (sequence header OBU),
-        # not just the container — hardware decoders (AMD, Intel) read the bitstream,
-        # not the container tags, so without this they default to unspecified and
-        # render colours wrong (blue/dark tint).
-        # Range is only set when the source explicitly declares it (or HDR, which is
-        # always limited). Forcing "tv" on an untagged source triggers a range
-        # conversion that crushes blacks and makes the output darker.
-        setparams = (
-            f"setparams=colorspace={vs['colorspace']}"
-            f":color_primaries={vs['color_primaries']}"
-            f":color_trc={vs['color_trc']}"
-        )
-        if vs.get("color_range"):
-            range_filter = "limited" if vs["color_range"] == "tv" else vs["color_range"]
-            setparams += f":range={range_filter}"
-        filters.append(setparams)
-
+        filters.append(setparams_filter(vs))
         cmd += ["-vf", ",".join(filters)]
 
         # ── video encoder flags (encoder-specific, from encoders.py) ─────────
         cmd += encoders.build_video_flags(vs["encoder_profile"], vs)
-
-        # Colour metadata — always set so the encoder tags the output correctly.
-        # Without this the encoder defaults to unspecified and players render colours wrong.
-        cmd += [
-            "-color_primaries", vs["color_primaries"],
-            "-color_trc",       vs["color_trc"],
-            "-colorspace",      vs["colorspace"],
-        ]
-        if vs.get("color_range"):
-            cmd += ["-color_range", vs["color_range"]]
+        cmd += color_flags(vs)
 
         # ── audio ────────────────────────────────────────────────────────────
         cmd += ["-c:a", "copy"]   # default: copy everything

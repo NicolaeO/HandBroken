@@ -2,7 +2,7 @@
 SettingsOptimizer — translates a VideoScanner record into ffmpeg encoding settings.
 
 Video  : encoder selected in config.json (AMD / NVIDIA / CPU).
-         Transparent quality for x264/other sources; slightly more aggressive for HEVC.
+         Transparent quality for x264/other sources; slightly more aggressive for HEVC/AV1.
          10-bit when source is 10-bit or HDR.
 
 Audio  : Passthrough lossy (AC3, EAC3, AAC, MP3, Opus, Vorbis, DTS core).
@@ -44,7 +44,9 @@ class SettingsOptimizer:
 
     def get_settings(self, file_info: dict) -> dict:
         video_info = file_info["video"]
-        is_hevc_reencode = video_info["codec"] in ("hevc", "h265")
+        # HEVC/AV1 sources only reach here when they blew past the size/bitrate limits —
+        # they're already efficient codecs, so use the more aggressive quality level.
+        is_reencode = video_info["codec"] in ("hevc", "h265", "av1")
 
         return {
             "path":                 file_info["path"],
@@ -52,7 +54,7 @@ class SettingsOptimizer:
             "size_gb":              file_info["size_gb"],
             "estimated_saving_gb":  file_info["estimated_saving_gb"],
             "resolution_tier":      video_info["resolution_tier"],
-            "video":                self._video_settings(video_info, is_hevc_reencode),
+            "video":                self._video_settings(video_info, is_reencode),
             "crop":                 file_info.get("crop"),   # "W:H:X:Y" or None
             "audio":                self._audio_settings(file_info["audio_tracks"]),
             "subtitles":            self._subtitle_settings(file_info["subtitle_tracks"]),
@@ -61,14 +63,14 @@ class SettingsOptimizer:
 
     # ── video ─────────────────────────────────────────────────────────────────
 
-    def _video_settings(self, video: dict, is_hevc_reencode: bool) -> dict:
+    def _video_settings(self, video: dict, is_reencode: bool) -> dict:
         bit_depth = video.get("bit_depth", 8)
         hdr       = video.get("hdr", False)
         use_10bit = bit_depth == 10 or hdr
 
         quality = (
             self.profile["quality_efficient"]
-            if is_hevc_reencode
+            if is_reencode
             else self.profile["quality_transparent"]
         )
 

@@ -67,6 +67,8 @@ def check_selected_encoder(conf: dict) -> bool:
 
 
 def main() -> None:
+    # Windows consoles default to cp1252 — avoid crashing on non-ASCII output
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     print("Checking environment…\n")
     conf = cfg.load()
     print(f"  Encoder : {conf['encoder']}")

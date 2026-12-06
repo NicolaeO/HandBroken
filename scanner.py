@@ -109,8 +109,8 @@ def _parse_subtitle(s: dict, idx: int) -> dict:
 def _estimate_saving(size_gb: float, codec: str, action: str) -> float:
     if action == "skip":
         return 0.0
-    # x265 re-encode: ~25% savings; x264/other → x265: ~45% savings
-    factor = 0.25 if codec in ("hevc", "h265") else 0.45
+    # HEVC/AV1 re-encode: ~25% savings; x264/other → AV1: ~45% savings
+    factor = 0.25 if codec in ("hevc", "h265", "av1") else 0.45
     return round(size_gb * factor, 2)
 
 
@@ -144,7 +144,7 @@ class VideoScanner:
 
         for i, path in enumerate(video_files, 1):
             logger.info(f"  [{i}/{len(video_files)}] {path.name}")
-            info = self._scan_file(path)
+            info = self.scan_file(path)
             if info:
                 self.results.append(info)
 
@@ -162,9 +162,8 @@ class VideoScanner:
         with open(path, encoding="utf-8") as f:
             return json.load(f)
 
-    # ── private ─────────────────────────────────────────────────────────────
-
-    def _scan_file(self, path: Path) -> dict | None:
+    def scan_file(self, path: Path) -> dict | None:
+        """Probe a single file and return its scan record (None if unreadable)."""
         probe = self._probe(path)
         if not probe:
             return None
@@ -219,6 +218,8 @@ class VideoScanner:
             "subtitle_tracks": [_parse_subtitle(s, i) for i, s in enumerate(subtitle_streams)],
         }
 
+    # ── private ─────────────────────────────────────────────────────────────
+
     def _detect_crop(self, path: Path, duration_sec: float,
                      src_w: int, src_h: int) -> str | None:
         """
@@ -235,7 +236,10 @@ class VideoScanner:
             self.ffmpeg_path,
             "-ss", str(start), "-i", str(path),
             "-t", str(sample),
-            "-vf", "cropdetect=limit=24:round=2:skip=2:reset=0",
+            # limit < 1 is a fraction of the pixel range, so it scales with bit depth.
+            # (An absolute limit=24 only works for 8-bit: 10-bit black is 64, so
+            # letterboxing on 10-bit/HDR sources was never detected.) 0.094 ≈ 24/255.
+            "-vf", "cropdetect=limit=0.094:round=2:skip=2:reset=0",
             "-f", "null", "-",
         ]
         try:

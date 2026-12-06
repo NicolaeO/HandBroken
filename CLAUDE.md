@@ -15,7 +15,7 @@ python check_env.py          # or: make check
 # Scan a folder (writes results/<name>.json)
 python run.py scan "K:/Media/TV Series/Ozark"
 
-# Pick a scan file and encode
+# Pick a scan file and encode (or pass --scan results/<name>.json)
 python run.py encode
 
 # One-step scan + encode
@@ -70,6 +70,7 @@ run.py                          CLI entry point (scan / encode / run / preview /
 
 ### transcoder.py — Transcoder
 
+0. Skips files already encoded by a previous run (`already_encoded()`: original in `.originals/`) and output-name clashes (`Movie.avi` next to an existing `Movie.mkv`).
 1. Encodes to `_TEMP_<stem>.mkv` in source folder.
 2. Video filter chain: optional `crop=W:H:X:Y`, then `setparams=colorspace=...:color_primaries=...:color_trc=...` (writes color metadata into AV1 bitstream OBU — required for hardware decoders).
 3. **Size guard**: if output > 110% of input size → discard temp, keep original (bypass with `--keep-larger`).
@@ -81,7 +82,7 @@ run.py                          CLI entry point (scan / encode / run / preview /
 `build_video_flags(encoder, vs)` returns the ffmpeg video encoder argument list including maxrate if set.
 
 Key encoder notes:
-- **AMD `av1_amf` QVBR**: scale is INVERTED vs CRF — **higher = better quality** (e.g., QVBR 45 transparent, QVBR 33 efficient)
+- **AMD `av1_amf` QVBR**: scale is INVERTED vs CRF — **higher = better quality** (e.g., QVBR 40 transparent, QVBR 33 efficient)
 - **NVIDIA `av1_nvenc` CQ**: lower = better (CQ 26 transparent, CQ 33 efficient)
 - **CPU `libsvtav1` CRF**: lower = better (CRF 30 transparent, CRF 38 efficient)
 

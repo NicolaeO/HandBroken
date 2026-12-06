@@ -13,7 +13,6 @@ Usage:
 """
 
 import argparse
-import json
 import logging
 import subprocess
 import sys
@@ -21,6 +20,9 @@ from pathlib import Path
 
 import config as cfg
 import encoders as enc
+from optimizer import SettingsOptimizer
+from scanner import VideoScanner
+from transcoder import color_flags, setparams_filter
 
 PREVIEW_DIR = Path(__file__).parent / ".preview"
 DEFAULT_DURATION = 10  # seconds
@@ -30,23 +32,13 @@ logger = logging.getLogger(__name__)
 
 # ── helpers ───────────────────────────────────────────────────────────────────
 
-def _probe_duration(src: Path, ffprobe: str) -> float:
-    cmd = [ffprobe, "-v", "quiet", "-print_format", "json", "-show_format", str(src)]
-    try:
-        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", timeout=30)
-        return float(json.loads(r.stdout)["format"].get("duration", 0))
-    except Exception:
-        return 0.0
-
-
-def _auto_start(src: Path, ffprobe: str) -> int:
+def _auto_start(duration_sec: float) -> int:
     """Pick a start time at 30% through the file, at least 30s in."""
-    duration = _probe_duration(src, ffprobe)
-    return max(30, int(duration * 0.30)) if duration else 30
+    return max(30, int(duration_sec * 0.30)) if duration_sec else 30
 
 
 def _run(cmd: list[str]) -> None:
-    result = subprocess.run(cmd, capture_output=True, text=True)
+    result = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if result.returncode != 0:
         raise RuntimeError(result.stderr.strip()[-500:])  # last 500 chars of stderr
 
@@ -73,27 +65,29 @@ def _extract_source(src: Path, start: int, duration: int,
 
 
 def _encode_clip(src: Path, start: int, duration: int, quality: int,
-                 encoder: str, out: Path, ffmpeg: str) -> None:
-    """Encode a preview clip at the given quality level."""
+                 settings: dict, out: Path, ffmpeg: str) -> None:
+    """
+    Encode a preview clip at the given quality level, using the same bit depth,
+    colour handling and crop the real encode would use for this file.
+    """
     vs = {
+        **settings["video"],
         "quality":      quality,
-        "bitdepth":     8,      # 8-bit for preview speed; HDR content may differ
         "maxrate_kbps": 0,      # no cap — let quality drive bitrate freely
     }
-    video_flags = enc.build_video_flags(encoder, vs)
-
-    # Colour metadata (bt709 defaults — good for SDR preview content)
-    setparams = "setparams=colorspace=bt709:color_primaries=bt709:color_trc=bt709"
+    filters = []
+    if settings.get("crop"):
+        filters.append(f"crop={settings['crop']}")
+    filters.append(setparams_filter(vs))
 
     _run([
         ffmpeg, "-hide_banner", "-loglevel", "error",
         "-ss", str(start), "-i", str(src),
         "-t", str(duration),
-        "-vf", setparams,
-        *video_flags,
-        "-color_primaries", "bt709",
-        "-color_trc",       "bt709",
-        "-colorspace",      "bt709",
+        "-map", "0:v:0", "-map", "0:a:0?",
+        "-vf", ",".join(filters),
+        *enc.build_video_flags(vs["encoder_profile"], vs),
+        *color_flags(vs),
         "-c:a", "copy",
         "-y", str(out),
     ])
@@ -115,9 +109,18 @@ def run_preview(file_path: str,
         logger.error(f"File not found: {src}")
         sys.exit(1)
 
+    # Probe the source exactly like a real scan, so clips use the same bit depth,
+    # HDR/colour handling and crop as the full encode would.
+    logger.info("Probing source (metadata + crop detection) …")
+    record = VideoScanner(ffprobe_path=ffprobe, ffmpeg_path=ffmpeg).scan_file(src)
+    if record is None:
+        logger.error(f"Could not probe {src} — is it a valid video file?")
+        sys.exit(1)
+    record["action"] = "transcode"   # preview even files the scan would skip
+    settings = SettingsOptimizer(encoder=encoder).get_settings(record)
+
     if start is None:
-        logger.info("Probing file duration …")
-        start = _auto_start(src, ffprobe)
+        start = _auto_start(record["duration_min"] * 60)
 
     qualities = profile["preview_qualities"]
     label     = profile["quality_label"]
@@ -128,6 +131,9 @@ def run_preview(file_path: str,
     logger.info("")
     logger.info(f"  Source   : {src.name}")
     logger.info(f"  Encoder  : {profile['name']}")
+    vs = settings["video"]
+    logger.info(f"  Video    : {vs['bitdepth']}-bit  {vs['color_primaries']}/{vs['color_trc']}"
+                + (f"  crop={settings['crop']}" if settings.get("crop") else ""))
     logger.info(f"  Clip     : {start}s – {start + duration}s  ({duration}s)")
     logger.info(f"  Levels   : {label} {qualities}  ({len(qualities)} clips)")
     logger.info(f"  Output   : {out_dir}")
@@ -159,7 +165,7 @@ def run_preview(file_path: str,
 
         logger.info(f"  Encoding {label} {quality} …")
         try:
-            _encode_clip(src, start, duration, quality, encoder, out_file, ffmpeg)
+            _encode_clip(src, start, duration, quality, settings, out_file, ffmpeg)
             size = _file_stats(out_file)
             logger.info(f"  [{label} {quality:<3}]  {size:>8}  →  {out_file.name}{note}")
             results.append((f"{label} {quality}{note}", out_file.name, size))
@@ -198,6 +204,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     logging.basicConfig(
         level=logging.INFO,
         format="%(message)s",

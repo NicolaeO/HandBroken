@@ -12,7 +12,7 @@ Batch video transcoder that converts your media library to AV1 using ffmpeg. Sup
 - **Color accuracy** — writes color metadata into the AV1 bitstream so hardware decoders render correctly
 - **Size guard** — never replaces the original with a larger file
 - **Safe** — originals moved to `.originals/`, fully revertable
-- **Resume-aware** — skips already-encoded files when restarting an interrupted batch
+- **Resume-aware** — re-run `encode` on the same scan after an interruption; files whose original is already in `.originals/` are skipped
 
 ## Requirements
 
@@ -59,7 +59,7 @@ Edit `config.json` before running:
 
 ### Encoder quality defaults
 
-| Encoder | Mode | Transparent | Efficient (HEVC re-encode) |
+| Encoder | Mode | Transparent | Efficient (HEVC/AV1 re-encode) |
 |---|---|---|---|
 | AMD `av1_amf` | QVBR (higher = better) | 40 | 33 |
 | NVIDIA `av1_nvenc` | CQ (lower = better) | 26 | 33 |
@@ -93,6 +93,7 @@ python run.py revert
 | `--dry-run` | encode, run, clean, revert | Show what would happen, do nothing |
 | `--clean` | encode, run | Delete `.originals/` automatically after encoding |
 | `--keep-larger` | encode, run | Keep encoded file even if it's larger than the source |
+| `--scan <file>` | encode, clean, revert | Use this scan JSON instead of picking from a list |
 
 ### Makefile shortcuts (Git Bash / Linux / macOS)
 
@@ -121,15 +122,15 @@ make preview FILE="K:/Media/Movie.mkv"
 make preview FILE="K:/Media/Movie.mkv" START=120 DURATION=15
 ```
 
-This encodes a short clip at every quality level in the encoder's `preview_qualities` range, plus a stream-copied reference (no re-encode). Output goes to `.preview/<filename>/`:
+This encodes a short clip at every quality level in the encoder's `preview_qualities` range, plus a stream-copied reference (no re-encode). Clips use the same bit depth, HDR/colour handling and black-bar crop the full encode would use for that file. Output goes to `.preview/<filename>/`:
 
 ```
 .preview/Movie/
   00_source.mkv          ← original, untouched
   01_amd_qvbr30.mkv
   02_amd_qvbr35.mkv
-  03_amd_qvbr40.mkv      ← efficient default
-  04_amd_qvbr45.mkv      ← transparent default
+  03_amd_qvbr40.mkv      ← transparent default
+  04_amd_qvbr45.mkv
   05_amd_qvbr50.mkv
 ```
 
@@ -141,8 +142,8 @@ This encodes a short clip at every quality level in the encoder's `preview_quali
 Open the clips side-by-side in MPV or another player. Once you've picked your preferred level, update `encoders.py`:
 
 ```python
-"quality_transparent": 45,   # for normal sources (H.264, MPEG-2, etc.)
-"quality_efficient":    33,   # for HEVC sources that are already small
+"quality_transparent": 40,   # for normal sources (H.264, MPEG-2, etc.)
+"quality_efficient":    33,   # for oversized HEVC/AV1 sources
 ```
 
 ## How it works
@@ -167,9 +168,10 @@ encode   Transcoder        ffmpeg settings → encode → safe file replacement
 
 ### File handling
 
-1. Encodes to `_TEMP_<stem>.mkv` in the same folder
-2. If output > 110% of input size → discard temp, keep original (unless `--keep-larger`)
-3. On success → original moves to `.originals/<original_filename>`, temp renamed to `<stem>.mkv`
+1. Skips the file if it was already encoded by a previous run, or if `<stem>.mkv` already exists next to a non-MKV source (e.g. `Movie.avi` + `Movie.mkv`) — rename one and re-run
+2. Encodes to `_TEMP_<stem>.mkv` in the same folder
+3. If output > 110% of input size → discard temp, keep original (unless `--keep-larger`)
+4. On success → original moves to `.originals/<original_filename>`, temp renamed to `<stem>.mkv`
 
 ### Audio
 
