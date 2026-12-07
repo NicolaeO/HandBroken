@@ -1,27 +1,41 @@
-# PyInstaller spec — builds a single-file portable executable.
-#   pip install pyinstaller
+# PyInstaller spec — builds single-file portable executables.
+#   pip install pyinstaller pywebview
 #   pyinstaller handbroken.spec          (or: python build.py)
-# Output: dist/handbroken(.exe). Must be built on each target OS.
+# Must be built on each target OS. Output:
+#   Windows: dist/handbroken.exe      app window, no console
+#            dist/handbroken-cli.exe  console build for the CLI commands / --browser
+#   Linux:   dist/handbroken          both (a terminal is only shown if you start it from one)
+import sys
 
 a = Analysis(
     ["app.py"],
     pathex=[],
     datas=[("web", "web")],
-    hiddenimports=[],
+    hiddenimports=["desktop"],
     excludes=["tkinter", "unittest", "pydoc", "test"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)
-exe = EXE(
-    pyz,
-    a.scripts,
-    a.binaries,
-    a.datas,
-    [],
-    name="handbroken",
-    debug=False,
-    strip=False,
-    upx=False,
-    console=True,        # shows the URL / lets Ctrl+C quit; also needed for the CLI commands
-    icon=None,
-)
+
+
+def _exe(name, console):
+    return EXE(
+        pyz,
+        a.scripts,
+        a.binaries,
+        a.datas,
+        [],
+        name=name,
+        debug=False,
+        strip=False,
+        upx=False,
+        console=console,
+        icon=None,
+    )
+
+
+if sys.platform == "win32":
+    app_exe = _exe("handbroken", console=False)
+    cli_exe = _exe("handbroken-cli", console=True)
+else:
+    app_exe = _exe("handbroken", console=True)

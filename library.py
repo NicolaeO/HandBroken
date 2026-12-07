@@ -8,6 +8,7 @@ import logging
 import random
 import re
 import string
+from datetime import datetime
 from pathlib import Path
 
 import paths
@@ -47,6 +48,15 @@ def scan_json_name(folder: Path) -> Path:
         safe = f"{safe}_{rand}"
 
     return paths.RESULTS_DIR / f"{safe}.json"
+
+
+def scan_json_name_for(items: list[Path]) -> Path:
+    """Results filename for a scan of one or more files/folders (e.g. a drag and drop)."""
+    if len(items) == 1:
+        p = items[0]
+        return scan_json_name(p if p.is_dir() else p.with_suffix(""))
+    first = scan_json_name(items[0] if items[0].is_dir() else items[0].with_suffix("")).stem
+    return paths.RESULTS_DIR / f"{first}_and_{len(items) - 1}_more_{datetime.now():%m%d-%H%M%S}.json"
 
 
 

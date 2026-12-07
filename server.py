@@ -36,7 +36,7 @@ from scanner import VIDEO_EXTENSIONS
 
 logger = logging.getLogger(__name__)
 
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 
 
 # ── in-memory log for the UI ─────────────────────────────────────────────────
@@ -319,7 +319,10 @@ class Handler(BaseHTTPRequestHandler):
 
         # scanning
         if path == "/api/scan":
-            app.scan.start(body["folder"])
+            items = body.get("paths") or [body.get("folder") or ""]
+            if not isinstance(items, list) or not all(isinstance(x, str) for x in items):
+                raise ApiError(400, "paths must be a list of strings")
+            app.scan.start(items)
             return {"ok": True}
 
         # queue
@@ -400,7 +403,27 @@ class Handler(BaseHTTPRequestHandler):
 
 # ── entry ─────────────────────────────────────────────────────────────────────
 
-def serve(host: str = "127.0.0.1", port: int = 8080, open_browser: bool = True) -> None:
+def _register_instance(url: str) -> None:
+    """Record this instance so a second launch finds it (see app._running_instance)."""
+    import atexit
+    f = paths.STATE_DIR / "instance.json"
+    try:
+        paths.STATE_DIR.mkdir(exist_ok=True)
+        f.write_text(json.dumps({"pid": os.getpid(), "url": url}), encoding="utf-8")
+    except OSError:
+        return
+
+    def _cleanup() -> None:
+        try:
+            if json.loads(f.read_text(encoding="utf-8")).get("pid") == os.getpid():
+                f.unlink()
+        except Exception:
+            pass
+    atexit.register(_cleanup)
+
+
+def start_server(host: str = "127.0.0.1", port: int = 8080) -> tuple[ThreadingHTTPServer, str, "App"]:
+    """Create the app and bind the HTTP server (not yet serving). Returns (httpd, url, app)."""
     app = App()
     Handler.app = app
     loopback = host in ("127.0.0.1", "localhost", "::1")
@@ -423,22 +446,34 @@ def serve(host: str = "127.0.0.1", port: int = 8080, open_browser: bool = True) 
     if loopback:
         Handler.allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}", f"[::1]:{port}"}
         url = f"http://127.0.0.1:{port}/"
+        _register_instance(url)
     else:
         Handler.allowed_hosts = set()   # any hostname, but token required
         url = f"http://{'<this-machine-ip>' if host == '0.0.0.0' else host}:{port}/?token={Handler.token}"
-
-    print(f"\n  HandBroken {VERSION} running at  {url}\n  (Ctrl+C to quit)\n", flush=True)
     logger.info(f"UI server listening on {host}:{port}")
+    return httpd, url, app
 
-    if open_browser and loopback:
+
+def stop_app(app: "App", wait: float = 15.0) -> None:
+    """Stop encoding cleanly: cancel the running file (its temp output is removed, original kept)."""
+    app.queue.pause()
+    app.queue.cancel_current()
+    t = app.queue._thread
+    if t and t.is_alive():
+        t.join(wait)
+
+
+def serve(host: str = "127.0.0.1", port: int = 8080, open_browser: bool = True) -> None:
+    """Browser / headless mode: serve until Ctrl+C."""
+    httpd, url, app = start_server(host, port)
+    print(f"\n  HandBroken {VERSION} running at  {url}\n  (Ctrl+C to quit)\n", flush=True)
+    if open_browser and not Handler.token:
         import webbrowser
         threading.Timer(0.6, lambda: webbrowser.open(url)).start()
-
     try:
         httpd.serve_forever(poll_interval=0.3)
     except KeyboardInterrupt:
         print("\n  Shutting down…")
-        app.queue.pause()
-        app.queue.cancel_current()
+        stop_app(app)
     finally:
         httpd.server_close()

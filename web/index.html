@@ -34,6 +34,10 @@
         <div class="browser panel">
           <div class="panel-head">
             <h2>Folders</h2>
+            <div class="head-actions" id="pick-actions" hidden>
+              <button class="btn btn-small" data-pick="files" title="Pick one or more video files to scan">Scan files…</button>
+              <button class="btn btn-small" data-pick="folder" title="Pick folders to scan, with everything inside them">Scan folders…</button>
+            </div>
           </div>
           <form class="path-form" id="path-form">
             <input id="path-input" type="text" spellcheck="false" placeholder="Type or paste a folder path" aria-label="Folder path">
@@ -251,6 +255,12 @@
 </div>
 
 <div class="toasts" id="toasts" aria-live="polite"></div>
+<div class="drop-overlay" id="drop-overlay" hidden>
+  <div class="drop-card">
+    <div class="drop-title">Drop to scan</div>
+    <div class="drop-sub" id="drop-sub"></div>
+  </div>
+</div>
 <script src="app.js"></script>
 </body>
 </html>

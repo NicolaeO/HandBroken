@@ -1,0 +1,6 @@
+# Optional. HandBroken runs on the Python standard library alone (UI in your browser).
+# pywebview adds the app's own window, which is what makes drag and drop of files/folders work.
+#   Windows: uses WebView2 (built into Windows 10/11)
+#   Linux:   also needs GTK WebKit:  sudo apt install python3-gi gir1.2-webkit2-4.1
+#            (or: pip install "pywebview[gtk]")
+pywebview==6.2.1

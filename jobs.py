@@ -232,18 +232,25 @@ class ScanTask:
     def busy(self) -> bool:
         return self._thread is not None and self._thread.is_alive()
 
-    def start(self, folder: str) -> None:
+    def start(self, items: str | list[str]) -> None:
+        """Scan one folder, or any mix of files and folders (e.g. a drag and drop)."""
         if self.busy:
-            raise RuntimeError("A scan is already running")
-        f = Path(folder)
-        if not f.is_dir():
-            raise FileNotFoundError(f"Folder not found: {folder}")
-        self.state = {"folder": str(f), "status": "running", "done": 0, "total": 0,
-                      "current": "", "result": None, "error": None, "started": time.time()}
-        self._thread = threading.Thread(target=self._run, args=(f,), daemon=True)
+            raise RuntimeError("A scan is already running. Wait for it to finish, then drop again.")
+        if isinstance(items, str):
+            items = [items]
+        found = [Path(p) for p in dict.fromkeys(items) if p and Path(p).exists()]
+        if not found:
+            raise FileNotFoundError("Not found: " + ", ".join(items) if items else "Nothing to scan")
+        label = found[0].name or str(found[0])
+        if len(found) > 1:
+            label += f" and {len(found) - 1} more"
+        self.state = {"folder": label, "paths": [str(p) for p in found], "status": "running",
+                      "done": 0, "total": 0, "current": "", "result": None, "error": None,
+                      "started": time.time()}
+        self._thread = threading.Thread(target=self._run, args=(found,), daemon=True)
         self._thread.start()
 
-    def _run(self, folder: Path) -> None:
+    def _run(self, items: list[Path]) -> None:
         st = self.state
         try:
             conf = cfg.load()
@@ -252,11 +259,14 @@ class ScanTask:
             def _on_file(i: int, n: int, path: Path) -> None:
                 st.update(done=i - 1, total=n, current=path.name)
 
-            scanner.scan_folder(folder, on_file=_on_file)
+            scanner.scan_paths(items, on_file=_on_file)
+            if not scanner.results:
+                st.update(status="failed", error="No video files found there.")
+                return
             paths.RESULTS_DIR.mkdir(exist_ok=True)
-            out = library.scan_json_name(folder)
+            out = library.scan_json_name_for(items)
             scanner.save_json(out)
-            st.update(status="done", done=st["total"], current="", result=out.name)
+            st.update(status="done", done=st["total"], total=len(scanner.results), current="", result=out.name)
         except Exception as e:
             logger.exception("Scan failed")
             st.update(status="failed", error=str(e))

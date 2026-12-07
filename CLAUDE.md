@@ -32,10 +32,13 @@ Logs go to `{action}_{folder}_{YYYY-MM-DD_HH-MM-SS}.log` and stdout simultaneous
 
 ## Web UI / portable app
 
-`python app.py` starts the local UI (stdlib `http.server`, vanilla JS in `web/`, no build step). `app.py <cli-command>` falls through to `run.py`. PyInstaller packaging: `build.py` + `handbroken.spec` (must build on each OS; CI in `.github/workflows/build.yml`).
+`python app.py` starts the local UI (stdlib `http.server`, vanilla JS in `web/`, no build step) in a native pywebview window (`--browser` for a tab; falls back to the browser if pywebview/GUI is missing or the page doesn't load in 30 s). `app.py <cli-command>` falls through to `run.py`. One instance per data folder (`state/instance.json`). PyInstaller packaging: `build.py` + `handbroken.spec` → Windows `handbroken.exe` (windowed) + `handbroken-cli.exe` (console); Linux one binary. CI (`.github/workflows/build.yml`) builds on every push; `v*` tags publish a GitHub Release.
+
+Drag and drop: only a native window can see dropped files' disk paths. `desktop.py` registers a pywebview DOM `drop` handler (re-attached on every page load); WebView2/GTK/Qt resolve `pywebviewFullPath` for files and folders, then it calls `Drop.receive(paths)` in `web/app.js` → `POST /api/scan {paths}` → `ScanTask` → `VideoScanner.scan_paths()` (any mix of files/folders, de-duplicated). js_api objects must keep non-API attributes underscore-prefixed (pywebview crawls public attributes; a `window` attribute recursed through `window.native` and hung the page).
 
 ```
-app.py            entry: UI server or CLI dispatch
+app.py            entry: app window / browser / server-only, or CLI dispatch
+desktop.py        pywebview window, drop handler, native pickers, close confirmation, load watchdog
 server.py         JSON API + static/media files (Range support); localhost-only by default,
                   Host-header check, POST needs X-HandBroken: 1, token when bound to LAN
 preview_engine.py Compare view: probe (cached), thumbnails, clip encode → near-lossless H.264

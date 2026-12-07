@@ -1,0 +1,3 @@
+# For building the portable executables (python build.py --zip)
+-r requirements.txt
+pyinstaller==6.22.3

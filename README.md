@@ -16,9 +16,13 @@ Batch video transcoder that converts your media library to AV1 using ffmpeg. Sup
 
 ## The app
 
-HandBroken has a local web UI. Run it from source with `python app.py` (or `make app`), or download the
-portable build. It's a single executable for Windows or Linux with no Python needed. Your browser opens at
-`http://127.0.0.1:8080`.
+Download the portable build from [Releases](https://github.com/NicolaeO/HandBroken/releases): a single executable
+for Windows or Linux with no Python needed. Or run it from source with `pip install -r requirements.txt` and
+`python app.py` (or `make app`). HandBroken opens in its own window.
+
+**Drag and drop** video files or folders onto the window to scan them. You can drop one file, many files,
+a folder, several folders, or a mix. Folders are scanned with everything inside them, and everything dropped
+together becomes one scan. **Scan files…** and **Scan folders…** open the system pickers instead.
 
 - **Library**: browse folders, scan them, and see which files will be encoded and why. Name clashes and already-encoded files are flagged.
 - **Compare**: click anywhere on the timeline and a few seconds get encoded with the current settings (~1–2 s on a GPU). Compare source and AV1 with a wipe divider, side by side, or as lossless still frames at 2×/4× zoom. Change the quality, encoder or crop and the clip re-encodes. **Estimate** encodes 6 samples across the file and shows the expected output size against the source, with a warning when it could end up larger. Add the file to the queue with those settings, or make them the default.
@@ -27,26 +31,36 @@ portable build. It's a single executable for Windows or Linux with no Python nee
 - **Settings**: encoder (with availability check), default quality per encoder, and 10-bit handling on AMD.
 
 ```bash
-python app.py                    # UI on this PC only
+python app.py                    # app window
+python app.py --browser          # in your web browser instead (no drag and drop there)
 python app.py --host 0.0.0.0     # reachable from your LAN; prints a link with an access token
-python app.py --port 9000 --no-browser
+python app.py --port 9000 --no-browser   # server only
 ```
 
-The UI only listens on 127.0.0.1 unless you pass `--host`. On a LAN address it requires the printed access token.
+The window needs [pywebview](https://pywebview.flowrl.com/). On Windows it uses WebView2, which is built into
+Windows 10/11. On Linux it needs GTK WebKit (`sudo apt install python3-gi gir1.2-webkit2-4.1`). Without these,
+the app opens in your browser instead. A browser tab can't see where dropped files are on disk, so use the
+folder browser there.
+
+Only one copy runs per data folder; starting it again just tells you it's already open. The UI only listens on
+127.0.0.1 unless you pass `--host`. On a LAN address it requires the printed access token.
 
 ### Portable build
 
 ```bash
-pip install pyinstaller
-python build.py --zip            # → dist/handbroken.exe (Windows) or dist/handbroken (Linux) + a zip
+pip install -r requirements-build.txt
+python build.py --zip            # Windows: dist/handbroken.exe + handbroken-cli.exe; Linux: dist/handbroken; + a zip
 ```
 
-PyInstaller can't cross-compile, so build on each OS, or push a `v*` tag and let
-`.github/workflows/build.yml` build both. ffmpeg isn't bundled: the app uses `ffmpeg`/`ffprobe` from a `bin/`
+PyInstaller can't cross-compile, so build on each OS. GitHub Actions (`.github/workflows/build.yml`) builds
+both on every push and keeps the zips as workflow artifacts. Pushing a version tag
+(`git tag v0.4.0 && git push origin v0.4.0`) also publishes a GitHub Release with both zips. ffmpeg isn't bundled: the app uses `ffmpeg`/`ffprobe` from a `bin/`
 folder next to the executable if present, otherwise from PATH. Settings, scans, logs and the preview cache
 live next to the executable, so the whole folder is portable.
 
-The same executable also runs the CLI: `handbroken scan <folder>`, `handbroken encode --scan results/x.json`, and so on.
+On Windows, `handbroken.exe` is the app (no console window) and `handbroken-cli.exe` runs the CLI:
+`handbroken-cli scan <folder>`, `handbroken-cli encode --scan results/x.json`, and so on. On Linux one
+`handbroken` binary does both.
 
 ## Requirements
 
@@ -238,7 +252,8 @@ encode   Transcoder        ffmpeg settings → encode → safe file replacement
 | `encoders.py` | Encoder profiles (AMD / NVIDIA / Intel / CPU / VAAPI), ffmpeg flag builder, capability detection |
 | `config.py` | Config loader |
 | `config.json` | User config — encoder choice and paths |
-| `app.py` | Entry point: web UI by default, or the CLI when given a command |
+| `app.py` | Entry point: app window by default (`--browser` for a tab), or the CLI when given a command |
+| `desktop.py` | Native window (pywebview), drag and drop with full paths, file/folder pickers |
 | `server.py` | Local HTTP server and JSON API (standard library only) |
 | `web/` | The UI: `index.html`, `app.js`, `style.css` (no build step, works offline) |
 | `preview_engine.py` | Compare view: thumbnails, clip encodes, display proxies, stills, size estimate |

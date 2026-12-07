@@ -7,6 +7,7 @@ and a recommended action (transcode / skip).
 
 import json
 import logging
+import os
 import re
 import subprocess
 from collections import Counter
@@ -129,20 +130,46 @@ class VideoScanner:
     # ── public ──────────────────────────────────────────────────────────────
 
     def scan_folder(self, folder: str | Path, on_file=None) -> list[dict]:
-        """on_file(i, total, path) is called before each file is probed (for progress UIs)."""
-        folder = Path(folder)
-        if not folder.exists():
-            raise FileNotFoundError(f"Folder not found: {folder}")
+        """Scan one folder (recursively) or one file. See scan_paths()."""
+        return self.scan_paths([folder], on_file)
 
-        video_files = sorted(
-            f for f in folder.rglob("*")
-            if f.is_file()
-            and f.suffix.lower() in VIDEO_EXTENSIONS
-            and not f.name.startswith("_TEMP_")
-            and ".originals" not in f.parts
-        )
+    @staticmethod
+    def find_videos(paths: list[str | Path]) -> list[Path]:
+        """
+        Video files under any mix of files and folders (folders recursively),
+        de-duplicated, in a stable order. Skips our temp files and .originals.
+        """
+        def wanted(f: Path) -> bool:
+            return (f.suffix.lower() in VIDEO_EXTENSIONS
+                    and not f.name.startswith("_TEMP_")
+                    and ".originals" not in f.parts)
 
-        logger.info(f"Found {len(video_files)} video file(s) in {folder}")
+        found: dict[str, Path] = {}
+        missing = []
+        for p in map(Path, paths):
+            if p.is_dir():
+                for f in sorted(p.rglob("*")):
+                    if f.is_file() and wanted(f):
+                        found.setdefault(os.path.normcase(str(f.resolve())), f)
+            elif p.is_file():
+                if wanted(p):
+                    found.setdefault(os.path.normcase(str(p.resolve())), p)
+            else:
+                missing.append(p)
+        if missing and len(missing) == len(paths):
+            raise FileNotFoundError(f"Not found: {', '.join(map(str, missing))}")
+        for p in missing:
+            logger.warning(f"Skipping missing path: {p}")
+        return list(found.values())
+
+    def scan_paths(self, paths: list[str | Path], on_file=None) -> list[dict]:
+        """
+        Scan any mix of video files and folders.
+        on_file(i, total, path) is called before each file is probed (for progress UIs).
+        """
+        video_files = self.find_videos(paths)
+        where = str(paths[0]) if len(paths) == 1 else f"{len(paths)} dropped items"
+        logger.info(f"Found {len(video_files)} video file(s) in {where}")
         self.results = []
 
         for i, path in enumerate(video_files, 1):

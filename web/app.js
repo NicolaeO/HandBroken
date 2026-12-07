@@ -192,6 +192,16 @@ const Library = {
     } catch (e) { fail(e); }
   },
 
+  // Files and/or folders (drag and drop, native pickers): one scan over all of them
+  async scanPaths(paths) {
+    try {
+      await api("/api/scan", { paths });
+      this.scanWatching = true;
+      $("#scan-btn").disabled = true;
+      $("#scan-status").textContent = "Looking for video files…";
+    } catch (e) { fail(e); }
+  },
+
   onState(s) {
     const sc = s.scan;
     const el = $("#scan-status");
@@ -202,7 +212,7 @@ const Library = {
     } else {
       $("#scan-btn").disabled = !this.dir;
       if (sc.status === "failed") el.textContent = "Scan failed: " + sc.error;
-      else el.textContent = `Scanned ${sc.total} file${sc.total === 1 ? "" : "s"} in ${baseName(sc.folder)}.`;
+      else el.textContent = `Scanned ${sc.total} file${sc.total === 1 ? "" : "s"} in ${baseName(sc.folder) || sc.folder}.`;
       if (this.scanWatching && sc.status === "done") {
         this.scanWatching = false;
         this.refreshScans(sc.result);
@@ -313,6 +323,72 @@ const Library = {
   },
 };
 views.library = { onShow: () => Library.scan && Library.loadScan(Library.scan) };
+
+// ── Drag and drop / native pickers ────────────────────────────────────────────
+// Only the app window (pywebview) can see where dropped files live. Python
+// handles the drop event and calls Drop.receive() with full paths. In a plain
+// browser tab we can only say how to do it instead.
+
+const Drop = {
+  depth: 0,
+
+  init() {
+    const ov = $("#drop-overlay");
+    const hasFiles = e => [...(e.dataTransfer?.types || [])].includes("Files");
+    const hide = () => { this.depth = 0; ov.hidden = true; };
+    document.addEventListener("dragenter", e => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      this.depth++;
+      $("#drop-sub").textContent = this.native()
+        ? "Files and folders, as many as you like. Folders are scanned with everything inside them."
+        : "Drag and drop needs the HandBroken app window. In a browser tab, pick a folder on the left.";
+      ov.hidden = false;
+    });
+    document.addEventListener("dragover", e => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = this.native() ? "copy" : "none";
+    });
+    document.addEventListener("dragleave", e => {
+      if (hasFiles(e) && --this.depth <= 0) hide();
+    });
+    document.addEventListener("drop", e => {
+      hide();
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      if (!this.native()) toast("Drag and drop works in the HandBroken app window. In a browser tab, pick a folder on the left and scan it.", true);
+    });
+    window.addEventListener("blur", hide);
+
+    $$("[data-pick]").forEach(b => b.addEventListener("click", async () => {
+      try {
+        const paths = await window.pywebview.api.pick(b.dataset.pick);
+        if (paths && paths.length) this.receive(paths);
+      } catch (e) { fail(e); }
+    }));
+    if (this.native()) this.onNative();
+    else window.addEventListener("pywebviewready", () => this.onNative());
+  },
+
+  native: () => !!(window.pywebview && window.pywebview.api),
+
+  onNative() {
+    document.body.classList.add("native");
+    $("#pick-actions").hidden = false;
+    $("#files-empty").textContent = "Drag video files or folders onto this window to scan them, or pick a folder on the left.";
+  },
+
+  receive(paths, unresolved = []) {
+    if (unresolved.length) toast(`Couldn't find where these are on disk: ${unresolved.join(", ")}`, true);
+    if (!paths.length) return;
+    if (!location.hash.startsWith("#library")) location.hash = "#library";
+    const n = paths.length;
+    toast(n === 1 ? `Scanning ${baseName(paths[0]) || paths[0]}…` : `Scanning ${n} dropped items…`);
+    Library.scanPaths(paths);
+  },
+};
+window.Drop = Drop;
 
 // ── Compare ───────────────────────────────────────────────────────────────────
 
@@ -903,6 +979,7 @@ State.listeners.push(s => { if (s.log_counter > Log.after && $('[data-view="log"
 // ── boot ──────────────────────────────────────────────────────────────────────
 
 Library.init();
+Drop.init();
 Compare.init();
 Queue.init();
 Review.init();
