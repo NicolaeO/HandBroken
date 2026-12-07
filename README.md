@@ -1,10 +1,10 @@
 # HandBroken
 
-Batch video transcoder that converts your media library to AV1 using ffmpeg. Supports AMD, NVIDIA, and CPU encoding. Born from the frustration that HandBrake couldn't quite cut it.
+Batch video transcoder that converts your media library to AV1 using ffmpeg. Supports AMD, NVIDIA and Intel GPUs, and CPU encoding. Born from the frustration that HandBrake couldn't quite cut it.
 
 ## Features
 
-- **AMD / NVIDIA / CPU** — switchable encoder via `config.json`
+- **AMD / NVIDIA / Intel / CPU**: picks the best working encoder automatically (or choose one). Each one is test-encoded on your machine, including whether it can do 10-bit
 - **AV1 output** — better compression than H.264/H.265 at the same quality
 - **Auto-crop** — detects and removes black bars (letterboxing) during scan
 - **Smart audio** — passthrough lossy tracks (AC3, EAC3, AAC, DTS), convert lossless (TrueHD, DTS-MA, FLAC, PCM) → EAC3
@@ -55,7 +55,8 @@ The same executable also runs the CLI: `handbroken scan <folder>`, `handbroken e
 | Python 3.10+ | |
 | ffmpeg + ffprobe | [gyan.dev full build](https://www.gyan.dev/ffmpeg/builds/) recommended — includes AMF and libsvtav1 |
 | **AMD encoder** | Adrenalin drivers 23.x+ · any RDNA GPU |
-| **NVIDIA encoder** | Drivers 522+ · RTX 3000+ (Ada Lovelace for AV1) |
+| **NVIDIA encoder** | GeForce RTX 40-series (Ada) or newer. RTX 30 and older can't encode AV1. Driver 522.25+ |
+| **Intel encoder** | Arc A/B-series or Core Ultra (Meteor Lake+) graphics. 11th–14th gen iGPUs can't encode AV1. Windows: Intel driver 31.0.101.4xxx+. Linux: intel-media-driver + libvpl |
 | **CPU encoder** | ffmpeg full build with `libsvtav1` (no extra drivers needed) |
 | **Linux GPU (VAAPI)** | *Experimental.* Mesa 23.1+ (AMD RDNA3) or intel-media-driver (Arc), `/dev/dri/renderD128`. Calibrate quality with Compare. |
 
@@ -73,7 +74,7 @@ git clone https://github.com/NicolaeO/HandBroken
 cd handbroken
 
 # 2. Configure your encoder (edit config.json)
-#    "encoder": "amd" | "nvidia" | "cpu"
+#    "encoder": "auto" (default) | "amd" | "nvidia" | "intel" | "cpu"
 
 # 3. Verify everything is set up correctly
 make check          # Linux / macOS / Git Bash on Windows
@@ -92,7 +93,8 @@ Edit `config.json` before running:
 
 ```json
 {
-  "encoder":      "amd",     // "amd" | "nvidia" | "cpu" | "vaapi" (Linux)
+  "encoder":      "auto",    // "auto" | "amd" | "nvidia" | "intel" | "cpu" | "vaapi" (Linux)
+  "fallback_10bit": "cpu",   // 10-bit/HDR files on a GPU that can't do 10-bit: "cpu" | "gpu"
   "ffmpeg_path":  "ffmpeg",  // full path if not in PATH
   "ffprobe_path": "ffprobe"
 }
@@ -104,9 +106,10 @@ Edit `config.json` before running:
 |---|---|---|---|
 | AMD `av1_amf` | QVBR (higher = better) | 40 | 33 |
 | NVIDIA `av1_nvenc` | CQ (lower = better) | 26 | 33 |
+| Intel `av1_qsv` | ICQ (lower = better) | 24 | 30 |
 | CPU `libsvtav1` | CRF (lower = better) | 30 | 38 |
 
-To adjust quality, edit the values in `encoders.py` (`quality_transparent` / `quality_efficient`).
+Change these in the app (Settings → Default quality) or in `config.json` under `"quality"`. The NVIDIA and Intel defaults haven't been checked against real encodes yet. Use Compare to calibrate them on your own content.
 
 ## Commands
 
@@ -232,7 +235,7 @@ encode   Transcoder        ffmpeg settings → encode → safe file replacement
 | `scanner.py` | `VideoScanner` — ffprobe wrapper, crop detection, transcode decision |
 | `optimizer.py` | `SettingsOptimizer` — produces ffmpeg settings dict |
 | `transcoder.py` | `Transcoder` — builds and runs ffmpeg command, manages file replacement |
-| `encoders.py` | Encoder profiles (AMD / NVIDIA / CPU) and ffmpeg flag builder |
+| `encoders.py` | Encoder profiles (AMD / NVIDIA / Intel / CPU / VAAPI), ffmpeg flag builder, capability detection |
 | `config.py` | Config loader |
 | `config.json` | User config — encoder choice and paths |
 | `app.py` | Entry point: web UI by default, or the CLI when given a command |

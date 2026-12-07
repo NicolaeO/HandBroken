@@ -35,7 +35,7 @@ class SettingsOptimizer:
 
     def __init__(self, encoder: str | None = None, conf: dict | None = None) -> None:
         self.conf = conf or cfg.load()
-        self.encoder = encoder or self.conf["encoder"]
+        self.encoder = enc.resolve(encoder or self.conf["encoder"], self.conf["ffmpeg_path"])
         if self.encoder not in enc.PROFILES:
             raise ValueError(
                 f"Unknown encoder '{self.encoder}' — valid options: {', '.join(enc.PROFILES)}"
@@ -78,9 +78,12 @@ class SettingsOptimizer:
 
     def _effective_encoder(self, use_10bit: bool, requested: str | None) -> tuple[str, str]:
         """Pick the encoder for this file. Returns (encoder, note)."""
-        encoder = requested or self.encoder
-        if encoder == "amd" and use_10bit and self.conf.get("amd_10bit", "cpu") == "cpu":
-            return "cpu", "10-bit source → CPU encoder (av1_amf can't do 10-bit QVBR)"
+        encoder = enc.resolve(requested, self.conf["ffmpeg_path"]) if requested else self.encoder
+        if use_10bit and encoder != "cpu" and self.conf.get("fallback_10bit", "cpu") == "cpu":
+            caps = enc.capabilities(self.conf["ffmpeg_path"]).get(encoder, {})
+            if caps.get("ok") and not caps.get("10bit"):
+                short = enc.PROFILES[encoder]["short"]
+                return "cpu", f"10-bit source → CPU encoder ({short} GPU can't encode 10-bit AV1 here)"
         return encoder, ""
 
     def _video_settings(self, video: dict, is_reencode: bool, overrides: dict) -> dict:

@@ -125,15 +125,21 @@ class PreviewEngine:
         self._records[key] = rec
         return rec
 
-    def settings(self, path: str, overrides: dict | None = None) -> dict:
-        return SettingsOptimizer(conf=self.conf).get_settings(self.record(path), overrides)
+    def settings(self, path: str, overrides: dict | None = None, check: bool = True) -> dict:
+        s = SettingsOptimizer(conf=self.conf).get_settings(self.record(path), overrides)
+        name = s["video"]["encoder_profile"]
+        if check and not enc.capabilities(self.conf["ffmpeg_path"]).get(name, {}).get("ok", True):
+            prof = enc.PROFILES[name]
+            raise ValueError(f"{prof['name']} isn't available on this machine. Needs: {prof['requirements']}. "
+                             f"If you've just installed it, use Settings → Check encoders again.")
+        return s
 
     # ── open: probe + thumbnails ──────────────────────────────────────────────
 
     def open(self, path: str, scan_record: dict | None = None) -> dict:
         rec = self.record(path, scan_record)
         thumbs = self.thumbnails(path)
-        return {"record": rec, "settings": self.settings(path), "thumbs": thumbs,
+        return {"record": rec, "settings": self.settings(path, check=False), "thumbs": thumbs,
                 "duration": rec["duration_min"] * 60, "file_key": self.file_key(path)}
 
     def thumbnails(self, path: str, count: int = THUMB_COUNT) -> list[dict]:

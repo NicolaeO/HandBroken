@@ -215,13 +215,13 @@
 
         <fieldset>
           <legend>Behaviour</legend>
-          <label class="row-label">10-bit and HDR sources on AMD
-            <select id="amd10">
+          <label class="row-label">10-bit and HDR sources on a GPU that can't encode 10-bit
+            <select id="fallback10">
               <option value="cpu">Encode on the CPU (slower, works)</option>
-              <option value="amd">Try the AMD GPU anyway</option>
+              <option value="gpu">Try the GPU anyway</option>
             </select>
           </label>
-          <p class="muted small narrow">The AMD AV1 encoder can't do 10-bit with quality-based rate control on current drivers, so those files fail on the GPU.</p>
+          <p class="muted small narrow">Each encoder is tested for 10-bit support on this machine. AMD's AV1 encoder, for example, can't do 10-bit with quality-based rate control on current drivers.</p>
           <label class="check"><input type="checkbox" id="keep-larger"> Keep an encode even when it's larger than the source</label>
         </fieldset>
 

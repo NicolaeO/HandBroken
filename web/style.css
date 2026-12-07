@@ -267,11 +267,13 @@ td { padding: 7px 8px; border-top: 1px solid #3d3d3d; vertical-align: top; }
 .settings { max-width: 860px; }
 fieldset { border: 0; border-top: 1px solid var(--line); margin: 0; padding: 14px 0 18px; display: flex; flex-direction: column; gap: 10px; align-items: flex-start; }
 legend { font-weight: 600; padding: 0; margin-bottom: 4px; float: left; width: 100%; }
-.enc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; width: 100%; }
+.enc-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; width: 100%; }
 .enc-opt { border: 1px solid var(--line); border-radius: var(--r-s); padding: 10px 12px; cursor: pointer; display: flex; flex-direction: column; gap: 3px; }
 .enc-opt:has(input:checked) { border-color: var(--av1); background: #3d3a2c; }
 .enc-opt input { margin: 0 6px 0 0; }
 .enc-opt .avail { font-size: var(--step--1); }
+.enc-opt .req { font-size: var(--step--1); line-height: 1.35; opacity: .8; }
+.enc-opt .req[hidden] { display: none; }
 .qtable { width: auto; }
 .qtable td, .qtable th { padding: 5px 12px 5px 0; border: 0; position: static; background: none; }
 .row-label { display: flex; gap: 12px; align-items: center; }

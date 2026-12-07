@@ -451,8 +451,10 @@ const Compare = {
 
   renderEncoderSelect() {
     const sel = $("#enc-select");
-    const names = Object.keys(this.profiles).filter(n => this.encoders?.[n] !== false || n === this.settings.video.encoder_profile);
-    sel.innerHTML = `<option value="">Default (${esc(this.settings.video.encoder_profile)})</option>` +
+    const caps = this.encoders?.caps || {};
+    const names = Object.keys(this.profiles).filter(n => caps[n]?.ok !== false || n === this.settings.video.encoder_profile);
+    const cur = this.profiles[this.settings.video.encoder_profile];
+    sel.innerHTML = `<option value="">Default (${esc(cur ? cur.short : this.settings.video.encoder_profile)})</option>` +
       names.map(n => `<option value="${n}">${esc(this.profiles[n].name)}</option>`).join("");
     sel.value = this.overrides.encoder || "";
   },
@@ -805,10 +807,13 @@ const Settings = {
       const d = await api("/api/config");
       this.data = d;
       const c = d.config, profiles = d.profiles;
-      const names = Object.keys(profiles).filter(n => d.os !== "nt" || n !== "vaapi");
-      $("#enc-grid").innerHTML = names.map(n => `
-        <label class="enc-opt"><span><input type="radio" name="encoder" value="${n}" ${c.encoder === n ? "checked" : ""}>${esc(profiles[n].name)}</span>
-          <span class="avail muted" data-avail="${n}">Checking…</span></label>`).join("");
+      const names = Object.keys(profiles);
+      const opt = (n, title, req) => `
+        <label class="enc-opt"><span><input type="radio" name="encoder" value="${n}" ${c.encoder === n ? "checked" : ""}>${esc(title)}</span>
+          <span class="avail muted" data-avail="${n}">Checking…</span>
+          ${req ? `<span class="req muted small" hidden>${esc(req)}</span>` : ""}</label>`;
+      $("#enc-grid").innerHTML = opt("auto", "Automatic (best available)", "")
+        + names.map(n => opt(n, profiles[n].name, profiles[n].requirements)).join("");
       $("#qtable tbody").innerHTML = names.map(n => {
         const p = profiles[n];
         return `<tr data-enc="${n}"><td>${esc(p.name)}</td>
@@ -822,7 +827,7 @@ const Settings = {
         $('[data-kind="transparent"]', row).value = p.default_transparent;
         $('[data-kind="efficient"]', row).value = p.default_efficient;
       }));
-      $("#amd10").value = c.amd_10bit;
+      $("#fallback10").value = c.fallback_10bit;
       $("#keep-larger").checked = !!c.keep_larger;
       $("#tools").innerHTML = Object.entries(d.tools).map(([k, v]) => `<dt>${esc(k.replace("_path", ""))}</dt><dd>${esc(v)}</dd>`).join("")
         + `<dt>Data folder</dt><dd>${esc(d.app_dir)}</dd>`;
@@ -835,10 +840,20 @@ const Settings = {
     try {
       const r = await api("/api/encoders" + (force ? "?force=1" : ""));
       Compare.encoders = r;
+      const profiles = this.data?.profiles || {};
       $$("[data-avail]").forEach(el => {
-        const ok = r[el.dataset.avail];
-        el.textContent = ok ? "Available" : "Not available on this machine";
-        el.style.color = ok ? "var(--ok)" : "";
+        const n = el.dataset.avail;
+        if (n === "auto") {
+          el.textContent = `Uses ${profiles[r.auto]?.short || r.auto} on this machine`;
+          el.style.color = "var(--ok)";
+          return;
+        }
+        const c = r.caps[n] || {};
+        el.textContent = !c.ok ? "Not available on this machine"
+          : c["10bit"] ? "Available, 8-bit and 10-bit" : "Available, 8-bit only";
+        el.style.color = c.ok ? "var(--ok)" : "";
+        const req = el.parentElement.querySelector(".req");
+        if (req) req.hidden = !!c.ok;
       });
     } catch (e) { fail(e); }
   },
@@ -852,7 +867,7 @@ const Settings = {
     });
     const enc = $('input[name="encoder"]:checked')?.value;
     try {
-      await api("/api/config", { encoder: enc, quality, amd_10bit: $("#amd10").value, keep_larger: $("#keep-larger").checked });
+      await api("/api/config", { encoder: enc, quality, fallback_10bit: $("#fallback10").value, keep_larger: $("#keep-larger").checked });
       toast("Settings saved. They apply to the next file the queue starts.");
     } catch (e) { fail(e); }
   },

@@ -5,14 +5,14 @@ import json
 import paths
 
 _DEFAULTS: dict = {
-    "encoder":           "amd",          # amd | nvidia | cpu | vaapi
+    "encoder":           "auto",         # auto | amd | nvidia | intel | cpu | vaapi
     "ffmpeg_path":       "ffmpeg",       # bare name → bin/ next to the app, then PATH
     "ffprobe_path":      "ffprobe",
     "mkvpropedit_path":  "mkvpropedit",  # optional — part of MKVToolNix
-    # av1_amf can't encode 10-bit with QVBR/preanalysis (RDNA3, drivers up to at
-    # least Nov 2026). "cpu" sends 10-bit/HDR sources to libsvtav1 instead;
-    # "amd" tries the GPU anyway (will fail on affected drivers).
-    "amd_10bit":         "cpu",
+    # What to do with 10-bit/HDR sources when the chosen GPU encoder can't encode
+    # 10-bit (detected per machine — e.g. av1_amf with QVBR on RDNA3, Nov 2026):
+    # "cpu" → libsvtav1 for those files; "gpu" → try the GPU anyway.
+    "fallback_10bit":    "cpu",
     # Per-encoder quality overrides, e.g. {"amd": {"transparent": 42, "efficient": 33}}.
     # Missing values fall back to encoders.PROFILES.
     "quality":           {},
@@ -28,6 +28,10 @@ def load_raw() -> dict:
     if paths.CONFIG_PATH.exists():
         with open(paths.CONFIG_PATH, encoding="utf-8") as f:
             data = json.load(f)
+    # migrate the pre-0.3 AMD-only key
+    if "amd_10bit" in data and "fallback_10bit" not in data:
+        data["fallback_10bit"] = "cpu" if data["amd_10bit"] == "cpu" else "gpu"
+    data.pop("amd_10bit", None)
     merged = {**_DEFAULTS, **data}
     merged["quality"] = {**_DEFAULTS["quality"], **(data.get("quality") or {})}
     return merged

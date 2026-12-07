@@ -47,23 +47,31 @@ def check_tool(label: str, path: str) -> bool:
     )
 
 
-def check_selected_encoder(conf: dict) -> bool:
-    encoder = conf["encoder"]
+def check_encoders(conf: dict) -> bool:
+    """Test every encoder for this OS (real flags, 8- and 10-bit) and report."""
+    print("  Testing encoders (a short test encode each, ~3 s) …")
+    caps = encoders.capabilities(conf["ffmpeg_path"], force=True)
+    for name in encoders.platform_encoders():
+        c = caps.get(name, {})
+        prof = encoders.PROFILES[name]
+        if c.get("ok"):
+            depth = "8-bit + 10-bit" if c.get("10bit") else "8-bit only (10-bit sources → CPU)"
+            print(f"  [OK]   {prof['name']:<34} {depth}")
+        else:
+            print(f"  [ -- ] {prof['name']:<34} not available")
+            print(f"         needs: {prof['requirements']}")
 
-    if encoder not in encoders.PROFILES:
-        known = ", ".join(encoders.PROFILES)
-        return _fail(f"Unknown encoder '{encoder}' in config.json — valid options: {known}")
-
-    profile = encoders.PROFILES[encoder]
-    print(f"  Testing {profile['name']} with a 1-second null encode …")
-
-    if encoders.check_encoder(encoder, conf["ffmpeg_path"]):
-        return _ok(f"{profile['name']} is working")
-
-    return _fail(
-        f"{profile['name']} is NOT available\n"
-        f"         Requirements: {profile['requirements']}"
-    )
+    chosen = conf["encoder"]
+    if chosen == "auto":
+        picked = encoders.resolve("auto", conf["ffmpeg_path"])
+        return _ok(f"encoder \"auto\" will use: {encoders.PROFILES[picked]['name']}")
+    if chosen not in encoders.PROFILES:
+        known = ", ".join(["auto", *encoders.PROFILES])
+        return _fail(f"Unknown encoder '{chosen}' in config.json — valid options: {known}")
+    if caps.get(chosen, {}).get("ok"):
+        return _ok(f"configured encoder '{chosen}' is working")
+    return _fail(f"configured encoder '{chosen}' is NOT available — set \"encoder\": \"auto\" "
+                 f"in config.json or pick one marked OK above")
 
 
 def main() -> None:
@@ -80,7 +88,7 @@ def main() -> None:
         check_python(),
         check_tool("ffmpeg",  conf["ffmpeg_path"]),
         check_tool("ffprobe", conf["ffprobe_path"]),
-        check_selected_encoder(conf),
+        check_encoders(conf),
     ]
 
     print()

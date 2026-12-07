@@ -21,7 +21,6 @@ import string
 import threading
 import time
 import traceback
-from concurrent.futures import ThreadPoolExecutor
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -37,7 +36,7 @@ from scanner import VIDEO_EXTENSIONS
 
 logger = logging.getLogger(__name__)
 
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 
 
 # ── in-memory log for the UI ─────────────────────────────────────────────────
@@ -64,21 +63,15 @@ class App:
         self.queue = jobs.EncodeQueue()
         self.scan = jobs.ScanTask()
         self.preview = PreviewEngine()
-        self.encoder_status: dict | None = None
         self.estimate_state: dict = {}
         self.ring = RingLogHandler()
         logging.getLogger().addHandler(self.ring)
 
     def detect_encoders(self, force: bool = False) -> dict:
-        if self.encoder_status is None or force:
-            ffmpeg = cfg.load()["ffmpeg_path"]
-            names = list(enc.PROFILES)
-            if os.name == "nt":
-                names.remove("vaapi")
-            with ThreadPoolExecutor(max_workers=4) as pool:
-                ok = dict(zip(names, pool.map(lambda n: enc.check_encoder(n, ffmpeg), names)))
-            self.encoder_status = ok
-        return self.encoder_status
+        """{encoder: {ok, 10bit}} plus which encoder "auto" picks (cached per ffmpeg build)."""
+        ffmpeg = cfg.load()["ffmpeg_path"]
+        caps = enc.capabilities(ffmpeg, force=force)
+        return {"caps": caps, "auto": enc.resolve("auto", ffmpeg)}
 
 
 # ── helpers ───────────────────────────────────────────────────────────────────
@@ -126,11 +119,11 @@ def _list_dir(path: str) -> dict:
 
 def _profiles_info(conf: dict) -> dict:
     out = {}
-    for name in enc.PROFILES:
+    for name in enc.platform_encoders():
         p = enc.get_profile(name, conf)
-        lo, hi = enc.QUALITY_RANGE[name]
+        lo, hi = p["range"]
         out[name] = {
-            "name": p["name"], "label": p["quality_label"], "min": lo, "max": hi,
+            "name": p["name"], "short": p["short"], "label": p["quality_label"], "min": lo, "max": hi,
             "higher_is_better": p["higher_is_better"],
             "transparent": p["quality_transparent"], "efficient": p["quality_efficient"],
             "default_transparent": enc.PROFILES[name]["quality_transparent"],

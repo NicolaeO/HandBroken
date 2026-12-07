@@ -15,6 +15,7 @@ import uuid
 from pathlib import Path
 
 import config as cfg
+import encoders as enc
 import library
 import paths
 from optimizer import SettingsOptimizer
@@ -175,6 +176,9 @@ class EncodeQueue:
             settings = SettingsOptimizer(conf=conf).get_settings(it["record"], it.get("overrides"))
             it["quality_label"] = settings["video"]["quality_label"]
             it["encoder"] = settings["video"]["encoder_profile"]
+            if not enc.capabilities(conf["ffmpeg_path"]).get(it["encoder"], {}).get("ok", True):
+                raise RuntimeError(f"{enc.PROFILES[it['encoder']]['name']} isn't available on this machine "
+                                   f"— pick another encoder in Settings")
             tc = Transcoder(ffmpeg_path=conf["ffmpeg_path"], mkvpropedit_path=conf["mkvpropedit_path"])
             res = tc.transcode(settings, keep_larger=bool(conf.get("keep_larger")),
                                on_progress=_progress, cancel=self._cancel)
